@@ -404,6 +404,41 @@ void test_decoder_name() {
         "a command buffer decoder helper precedes ordinary host threads");
 }
 
+void test_workload_increase_on_spike() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102};
+  FrameHint hint(seam_say, test_seams(), &fake);
+  // Idle screen ticking at ~10 FPS (< 250 ms idle gap) with light frames.
+  hint.report(4000000, 16666667);
+  fake.now += 100000000;
+  hint.report(5000000, 16666667);
+  check(fake.workload_increases.empty(), "light 10 FPS ticks do not notify workload increase");
+  // Sudden heavy frame blowing past the refresh period triggers a spike boost.
+  fake.now += 100000000;
+  hint.report(22000000, 16666667);
+  check(fake.workload_increases.size() == 1 && fake.workload_increases[0].cpu &&
+            fake.workload_increases[0].gpu && fake.workload_increases[0].name == "idroid-spike",
+        "transition from light frame to over-budget frame notifies CPU+GPU workload increase");
+  // Sustained over-budget frames or another spike within cooldown do not spam PowerHAL.
+  fake.now += 16666667;
+  hint.report(24000000, 16666667);
+  fake.now += 16666667;
+  hint.report(8000000, 16666667);
+  fake.now += 16666667;
+  hint.report(22000000, 16666667);
+  check(fake.workload_increases.size() == 1, "spike boost respects 1 s cooldown");
+  // After 1 s of continuous 10 FPS light ticks, a new light -> over-budget transition notifies again.
+  for (int i = 0; i < 10; ++i) {
+    fake.now += 100000000;
+    hint.report(6000000, 16666667);
+  }
+  fake.now += 100000000;
+  hint.report(20000000, 16666667);
+  check(fake.workload_increases.size() == 2 && fake.workload_increases[1].name == "idroid-spike",
+        "spike boost fires again after cooldown");
+}
+
 }  // namespace
 
 int main() {
@@ -421,6 +456,7 @@ int main() {
   test_workload_increase_on_idle_resume();
   test_vgpu_threads_above_host_and_workers();
   test_decoder_name();
+  test_workload_increase_on_spike();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

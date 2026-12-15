@@ -145,12 +145,22 @@ class FrameHint {
     if (effective_target != target_ns_ && seams_.update_target(session_, effective_target) == 0)
       target_ns_ = effective_target;
     int64_t reported_ns = actual_ns;
-    if (last_report_at_ >= 0 && now - last_report_at_ > kIdleGapNs) {
+    const bool idle_resume = last_report_at_ >= 0 && now - last_report_at_ > kIdleGapNs;
+    const bool workload_spike =
+        last_report_at_ >= 0 && last_actual_ns_ <= period_ns && actual_ns > period_ns &&
+        (last_workload_boost_at_ < 0 || now - last_workload_boost_at_ >= kSpikeCooldownNs);
+    if (idle_resume) {
       reported_ns = std::max(actual_ns, effective_target * 2);
-      if (seams_.notify_workload_increase)
+      if (seams_.notify_workload_increase) {
         seams_.notify_workload_increase(session_, true, true, "idroid-resume");
+        last_workload_boost_at_ = now;
+      }
+    } else if (workload_spike && seams_.notify_workload_increase) {
+      seams_.notify_workload_increase(session_, true, true, "idroid-spike");
+      last_workload_boost_at_ = now;
     }
     last_report_at_ = now;
+    last_actual_ns_ = actual_ns;
     seams_.report(session_, reported_ns);
     note(now, actual_ns);
   }
@@ -159,6 +169,7 @@ class FrameHint {
   static constexpr int64_t kSecondNs = 1000000000;
   static constexpr int64_t kThreadRefreshNs = 2 * kSecondNs;
   static constexpr int64_t kIdleGapNs = 250000000;
+  static constexpr int64_t kSpikeCooldownNs = kSecondNs;
   static constexpr size_t kTimes = 256;  // the frames of a second the summary's median is of
   // The most ids a session is ever handed (see the header): a vendor field of 128 bytes.
   static constexpr size_t kMaxSessionThreads = 32;
@@ -386,6 +397,8 @@ class FrameHint {
   std::vector<int32_t> all_;   // this process's, as last read
   int64_t threads_at_ = -1;     // when they were last read
   int64_t last_report_at_ = -1;
+  int64_t last_actual_ns_ = 0;
+  int64_t last_workload_boost_at_ = -1;
   int64_t target_ns_ = 0;
   int64_t since_ = 0;
   std::vector<int64_t> times_;
