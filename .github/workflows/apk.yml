@@ -67,10 +67,13 @@ jobs:
       # key as a changed one is. Not scripts/gpu-sources.sh: a change to it changes no source.
       - id: key
         run: |
-          INPUTS=$(git ls-files -s -- guest site/idroid-logo.svg scripts/build-camera.sh \
-            scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh \
-            scripts/build-location.sh \
-            scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle)
+          INPUTS=$(
+            git ls-files -s -- guest site/idroid-logo.svg scripts/build-camera.sh \
+              scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh \
+              scripts/build-location.sh gpu/env.sh gpu/patches/reims-vgpu gpu/bundle
+            grep '^reims-vgpu ' gpu/sources.lock
+            sed -n '/^build_bundle()/,/^}/p' scripts/build-gpu.sh
+          )
           [ -n "$INPUTS" ]
           echo "key=ios-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
@@ -94,7 +97,17 @@ jobs:
           DEVELOPER_DIR="$DEVELOPER_DIR" xcrun --sdk iphoneos --show-sdk-version
 
       # The Metal bundles are built from reims-vgpu's guest sources and gpu/bundle alone: kept by
-      # themselves as well, so that a change to guest/ does not build them again.
+      # themselves as well, so that a change to guest/ or unrelated GPU sources does not build
+      # them again.
+      - id: bundle-key
+        run: |
+          INPUTS=$(
+            git ls-files -s -- gpu/patches/reims-vgpu gpu/bundle gpu/env.sh
+            grep '^reims-vgpu ' gpu/sources.lock
+            sed -n '/^build_bundle()/,/^}/p' scripts/build-gpu.sh
+          )
+          [ -n "$INPUTS" ]
+          echo "key=bundle-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         id: bundle
         with:
@@ -102,7 +115,7 @@ jobs:
             build/gpu/bundle/reims-graphics.bundle
             build/gpu/bundle-watch/reims-graphics.bundle
             build/gpu/bundle-mac/reims-graphics.bundle
-          key: bundle-xcode-${{ env.XCODE_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
+          key: ${{ steps.bundle-key.outputs.key }}
 
       - name: Camera provider, speaker driver, IPA installer, DNS bridge and location daemon
         run: |
@@ -166,6 +179,30 @@ jobs:
           go-version-file: tools/fwprep/go.mod
           cache-dependency-path: tools/fwprep/go.sum
 
+      # Scope cache keys to each component's own pinned sources so updating mali-panvk or Mesa
+      # does not invalidate Rust (reims-vgpu/metal2vulkan) caches and vice versa.
+      - id: cache-keys
+        run: |
+          GPU_LOCK=$(grep -E '^(reims-vgpu|metal2vulkan) ' gpu/sources.lock)
+          DRV_LOCK=$(grep -E '^(libadrenotools|mesa|mali-panvk) ' gpu/sources.lock)
+          GPU_LIB_HASH=$({
+            printf '%s\n' "$GPU_LOCK"
+            git ls-files -s -- gpu/patches/reims-vgpu gpu/patches/metal2vulkan gpu/env.sh
+            sed -n '/^build_lib()/,/^}/p' scripts/build-gpu.sh
+          } | sha256sum | cut -d' ' -f1)
+          GPU_SRC_HASH=$({
+            printf '%s\n' "$GPU_LOCK"
+            git ls-files -s -- gpu/patches/reims-vgpu gpu/patches/metal2vulkan
+          } | sha256sum | cut -d' ' -f1)
+          DRV_HASH=$({
+            printf '%s\n' "$DRV_LOCK"
+            git ls-files -s -- gpu/patches/mesa scripts/build-gpu.sh scripts/source-terms.py \
+              gpu/host/vulkan_shim.* gpu/host/vulkan_adapt* gpu/env.sh
+          } | sha256sum | cut -d' ' -f1)
+          echo "gpu-dist=gpu-dist-${NDK_VERSION}-${GPU_LIB_HASH}" >> "$GITHUB_OUTPUT"
+          echo "gpu=gpu-linux-${GPU_SRC_HASH}" >> "$GITHUB_OUTPUT"
+          echo "driver=driver-${NDK_VERSION}-${DRV_HASH}" >> "$GITHUB_OUTPUT"
+
       # The built GPU library, compile helper and headers (build/gpu/dist, ~10 MB with DWARF
       # stripped): kept per pinned sources, patches and build script. Where it hits (most runs),
       # the 460 MB Rust target cache, source checkout, rustup and reims-vgpu's build are all
@@ -174,7 +211,7 @@ jobs:
         id: gpu-dist
         with:
           path: build/gpu/dist
-          key: gpu-dist-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
+          key: ${{ steps.cache-keys.outputs.gpu-dist }}
 
       # reims-vgpu's build (Rust) is most of the time when gpu-dist misses: its dependencies, its
       # target directory and the two working copies themselves are kept between runs, per pinned
@@ -194,7 +231,7 @@ jobs:
             ~/.cargo/git
             work/src/reims-vgpu
             work/src/metal2vulkan
-          key: gpu-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**') }}
+          key: ${{ steps.cache-keys.outputs.gpu }}
           restore-keys: gpu-linux-
 
       # Turnip, PanVK and what loads them (scripts/build-gpu.sh driver), built from the pinned Mesa,
@@ -204,7 +241,7 @@ jobs:
         id: driver
         with:
           path: build/gpu/driver
-          key: driver-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/mesa/**', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/host/vulkan_adapt*', 'gpu/env.sh') }}
+          key: ${{ steps.cache-keys.outputs.driver }}
 
       - name: GPU sources
         if: steps.gpu-dist.outputs.cache-hit != 'true'
