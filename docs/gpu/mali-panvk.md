@@ -8,8 +8,9 @@ is below `metal2vulkan-runtime`'s Vulkan 1.3 floor (e.g. Vulkan 1.1.177).
 
 1. **Mesa PanVK (`libvulkan_panfrost.so`) via `libadrenotools`:**
    When the device's vendor driver is refused, `Gpu.java` probes `libvulkan_panfrost.so`
-   (tested with `JimVulkan/mali-panvk` `mali-panvk-27.0.0-devel-r10`, Mesa 27 over stock
-   `/dev/mali0` `mali_kbase`) with `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1` and `M2V_SMALL_FLOOR=1`
+   (built from [`maodaaa/mali-panvk`](https://github.com/maodaaa/mali-panvk), Mesa 27 over stock
+   `/dev/mali0` `mali_kbase`, pinned in `gpu/sources.lock`) with
+   `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1` and `M2V_SMALL_FLOOR=1`
    (512-thread compute workgroups and optional `shaderOutputLayer`; `shaderOutputViewportIndex`
    is already optional in `metal2vulkan`'s floor).
 2. **Driver identity check (`gpu/host/vulkan_shim.c`):**
@@ -32,9 +33,18 @@ is below `metal2vulkan-runtime`'s Vulkan 1.3 floor (e.g. Vulkan 1.1.177).
 
 ## Building
 
-Follow the standard GPU build instructions in [gpu/README.md](../../gpu/README.md) to build the
-GPU host and Metal bundle, and pass a prebuilt `libvulkan_panfrost.so` with its license notices
-to `scripts/build-gpu.sh driver`:
+Follow the standard GPU build instructions in [gpu/README.md](../../gpu/README.md). On Linux,
+`scripts/build-gpu.sh driver` (or `scripts/build-gpu.sh panvk`) builds `libvulkan_panfrost.so`
+directly from the pinned `mali-panvk` fork in `gpu/sources.lock`:
+
+```sh
+scripts/gpu-sources.sh libadrenotools mesa mali-panvk
+scripts/build-gpu.sh lib bundle host driver
+scripts/build.sh && scripts/build-apk.sh
+```
+
+To use a prebuilt `libvulkan_panfrost.so` instead (or on non-Linux hosts), pass `PANVK` and
+`PANVK_NOTICES`:
 
 ```sh
 scripts/build-gpu.sh lib bundle host

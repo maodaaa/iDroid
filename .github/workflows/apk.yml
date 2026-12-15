@@ -197,9 +197,9 @@ jobs:
           key: gpu-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**') }}
           restore-keys: gpu-linux-
 
-      # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
-      # libadrenotools: kept, and not built again where neither the pins, the shim nor what writes
-      # its notices changed. Only non-PR runs save it (below).
+      # Turnip, PanVK and what loads them (scripts/build-gpu.sh driver), built from the pinned Mesa,
+      # mali-panvk and libadrenotools: kept, and not built again where neither the pins, the shim
+      # nor what writes their notices changed. Only non-PR runs save it (below).
       - uses: actions/cache/restore@v6
         id: driver
         with:
@@ -288,15 +288,18 @@ jobs:
       - name: GPU host
         run: scripts/build-gpu.sh host
 
-      - name: Turnip and libadrenotools (gpu-host --driver)
+      - name: Turnip, PanVK and libadrenotools (gpu-host --driver)
         if: steps.driver.outputs.cache-hit != 'true'
         run: |
-          scripts/gpu-sources.sh libadrenotools mesa
+          scripts/gpu-sources.sh libadrenotools mesa mali-panvk
           sudo apt-get update -q
-          sudo apt-get install -y -q bison flex glslang-tools
+          sudo apt-get install -y -q bison flex glslang-tools pkg-config \
+            llvm-18-dev libclang-18-dev libclang-cpp18-dev clang-18 \
+            libclc-18-dev libllvmspirvlib-18-dev spirv-tools
           # Ubuntu's Meson is older than the one Mesa's meson.build asks for.
           python3 -m pip install --user --break-system-packages meson mako packaging pyyaml
-          PATH="$HOME/.local/bin:$PATH" scripts/build-gpu.sh driver
+          PATH="$HOME/.local/bin:/usr/lib/llvm-18/bin:$PATH" scripts/build-gpu.sh driver
+          test -s build/gpu/driver/libvulkan_panfrost.so
       - uses: actions/cache/save@v6
         if: github.event_name != 'pull_request' && steps.driver.outputs.cache-hit != 'true'
         with:
