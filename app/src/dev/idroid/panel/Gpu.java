@@ -443,10 +443,13 @@ final class Gpu {
         if (drv == Driver.SYSTEM) return o;
         String libs = c.getApplicationInfo().nativeLibraryDir;
         if (drv == Driver.PANVK) {
+            // Do not set MESA_VK_ENABLE_SUBMIT_THREAD=1: mali_kbase has no real DRM syncobj,
+            // so panvk_android.c relies on synchronous queue submits completing before
+            // vkQueuePresentKHR hands the buffer to SurfaceFlinger; an async submit thread
+            // races presentation and causes tearing/flickering.
             Collections.addAll(o,
                     "--env", "IDROID_VULKAN_DRIVER_NAME=" + PANVK,
                     "--env", "PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1",
-                    "--env", "MESA_VK_ENABLE_SUBMIT_THREAD=1",
                     "--driver", libs);
         } else {
             Collections.addAll(o, "--env", "IDROID_VULKAN_DRIVER_NAME=" + TURNIP);
