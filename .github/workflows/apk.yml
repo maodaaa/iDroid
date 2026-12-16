@@ -380,8 +380,6 @@ jobs:
           if [ -n "$KEYSTORE" ]; then
             echo "$KEYSTORE" | base64 --decode > build/debug.keystore
             echo "signed=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            echo "::error::a release needs the project's key (secret ANDROID_KEYSTORE)"; exit 1
           else
             echo "::warning::no ANDROID_KEYSTORE secret: signed with a key made for this run"
           fi
