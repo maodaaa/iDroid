@@ -244,6 +244,7 @@
     <string name="settings_gpu_driver">Driver GPU</string>
     <string name="settings_gpu_driver_auto">Otomatis</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
+    <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">Driver sistem</string>
     <string name="settings_turnip_mode">Mode GPU Turnip</string>
     <string name="settings_turnip_detail">%1$s</string>

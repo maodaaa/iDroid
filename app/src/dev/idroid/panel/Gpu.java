@@ -69,6 +69,7 @@ final class Gpu {
     enum DriverMode {
         AUTO(R.string.settings_gpu_driver_auto),
         TURNIP(R.string.settings_gpu_driver_turnip),
+        PANVK(R.string.settings_gpu_driver_panvk),
         SYSTEM(R.string.settings_gpu_driver_system);
 
         private static final String PREF = "gpu_driver_mode";
@@ -379,13 +380,8 @@ final class Gpu {
         if (hasDriver(c, Driver.TURNIP)) available.add(Driver.TURNIP);
         if (hasDriver(c, Driver.PANVK)) available.add(Driver.PANVK);
         DriverMode pref = DriverMode.current(c);
-        if (pref == DriverMode.TURNIP && available.contains(Driver.TURNIP)) {
-            available.remove(Driver.TURNIP);
-            available.add(0, Driver.TURNIP);
-            return available;
-        }
-        if (pref == DriverMode.SYSTEM) {
-            return available;
+        if (pref != DriverMode.AUTO) {
+            return applyDriverMode(available, pref);
         }
         String currentStamp = stamp(c);
         if (available.contains(Driver.TURNIP) && preferTurnip(home, currentStamp, Device.current(c))) {
@@ -422,8 +418,24 @@ final class Gpu {
                 && says(new File(home, "gpu-host.log"), 0, "(rt-device-lost)");
     }
 
+    static List<Driver> applyDriverMode(List<Driver> available, DriverMode pref) {
+        List<Driver> ordered = new ArrayList<>(available);
+        if (pref == DriverMode.TURNIP && ordered.contains(Driver.TURNIP)) {
+            ordered.remove(Driver.TURNIP);
+            ordered.add(0, Driver.TURNIP);
+        } else if (pref == DriverMode.PANVK && ordered.contains(Driver.PANVK)) {
+            ordered.remove(Driver.PANVK);
+            ordered.add(0, Driver.PANVK);
+        }
+        return ordered;
+    }
+
     static boolean carriesTurnip(Context c) {
         return hasDriver(c, Driver.TURNIP);
+    }
+
+    static boolean carriesPanvk(Context c) {
+        return hasDriver(c, Driver.PANVK);
     }
 
     private static List<String> driver(Context c, Driver drv) {

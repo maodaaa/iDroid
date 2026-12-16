@@ -56,6 +56,15 @@ public class GpuDriverTest {
 
     public static void main(String[] args) throws Exception {
         checkAttempts();
+        List<Gpu.Driver> all = Arrays.asList(Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP, Gpu.Driver.PANVK);
+        if (!Gpu.applyDriverMode(all, Gpu.DriverMode.PANVK).equals(
+                Arrays.asList(Gpu.Driver.PANVK, Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP)))
+            throw new AssertionError("PanVK driver mode priority");
+        if (!Gpu.applyDriverMode(all, Gpu.DriverMode.TURNIP).equals(
+                Arrays.asList(Gpu.Driver.TURNIP, Gpu.Driver.SYSTEM, Gpu.Driver.PANVK)))
+            throw new AssertionError("Turnip driver mode priority");
+        if (!Gpu.applyDriverMode(all, Gpu.DriverMode.SYSTEM).equals(all))
+            throw new AssertionError("System driver mode priority");
         // At 8 GB there is no memory warning. The CPU result alone keeps the notice.
         if (!Gpu.Probe.SERVICES.cpuRendering() || !Gpu.Probe.NO_HOST.cpuRendering()
                 || !Gpu.Probe.REFUSED.cpuRendering() || Gpu.Probe.YES.cpuRendering()
