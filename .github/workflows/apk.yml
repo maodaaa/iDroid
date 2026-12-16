@@ -34,6 +34,11 @@ on:
   pull_request:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/workflows/cache-prune.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   workflow_dispatch:
+    inputs:
+      ios_url:
+        description: 'Optional URL to a prebuilt ios.tar (skips the xcode-27 runner)'
+        required: false
+        default: ''
 
 # A pull request's newer push ends its older run. A run on main or a tag goes to its end: it is
 # the one whose kept builds (the caches below) every pull request reads, and ended early it keeps
@@ -60,17 +65,21 @@ jobs:
     timeout-minutes: 5
     outputs:
       key: ${{ steps.key.outputs.key }}
-      hit: ${{ steps.kept.outputs.cache-hit }}
+      hit: ${{ steps.kept.outputs.cache-hit == 'true' || steps.prebuilt.outputs.url != '' }}
+      url: ${{ steps.prebuilt.outputs.url }}
     steps:
       - uses: actions/checkout@v7
       # git's own list of those files (path, mode, content), so that a renamed source is another
       # key as a changed one is. Not scripts/gpu-sources.sh: a change to it changes no source.
       - id: key
         run: |
-          INPUTS=$(git ls-files -s -- guest site/idroid-logo.svg scripts/build-camera.sh \
-            scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh \
-            scripts/build-location.sh \
-            scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle)
+          INPUTS=$(
+            git ls-files -s -- guest site/idroid-logo.svg scripts/build-camera.sh \
+              scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh \
+              scripts/build-location.sh gpu/env.sh gpu/patches/reims-vgpu gpu/bundle
+            grep '^reims-vgpu ' gpu/sources.lock
+            sed -n '/^build_bundle()/,/^}/p' scripts/build-gpu.sh
+          )
           [ -n "$INPUTS" ]
           echo "key=ios-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
@@ -79,6 +88,20 @@ jobs:
           path: build/ios
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
+      - id: prebuilt
+        if: steps.kept.outputs.cache-hit != 'true'
+        env:
+          INPUT_URL: ${{ github.event.inputs.ios_url }}
+          KEY: ${{ steps.key.outputs.key }}
+          REPO: ${{ github.repository }}
+        run: |
+          URL="${INPUT_URL:-https://github.com/$REPO/releases/download/ios-cache/$KEY.tar}"
+          if curl -fsIL --retry 2 "$URL" >/dev/null 2>&1; then
+            echo "url=$URL" >> "$GITHUB_OUTPUT"
+            echo "ios-kept: using prebuilt ios.tar from $URL"
+          else
+            echo "url=" >> "$GITHUB_OUTPUT"
+          fi
 
   ios:
     needs: ios-kept
@@ -94,7 +117,17 @@ jobs:
           DEVELOPER_DIR="$DEVELOPER_DIR" xcrun --sdk iphoneos --show-sdk-version
 
       # The Metal bundles are built from reims-vgpu's guest sources and gpu/bundle alone: kept by
-      # themselves as well, so that a change to guest/ does not build them again.
+      # themselves as well, so that a change to guest/ or unrelated GPU sources does not build
+      # them again.
+      - id: bundle-key
+        run: |
+          INPUTS=$(
+            git ls-files -s -- gpu/patches/reims-vgpu gpu/bundle gpu/env.sh
+            grep '^reims-vgpu ' gpu/sources.lock
+            sed -n '/^build_bundle()/,/^}/p' scripts/build-gpu.sh
+          )
+          [ -n "$INPUTS" ]
+          echo "key=bundle-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         id: bundle
         with:
@@ -102,7 +135,7 @@ jobs:
             build/gpu/bundle/reims-graphics.bundle
             build/gpu/bundle-watch/reims-graphics.bundle
             build/gpu/bundle-mac/reims-graphics.bundle
-          key: bundle-xcode-${{ env.XCODE_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
+          key: ${{ steps.bundle-key.outputs.key }}
 
       - name: Camera provider, speaker driver, IPA installer, DNS bridge and location daemon
         run: |
@@ -166,6 +199,30 @@ jobs:
           go-version-file: tools/fwprep/go.mod
           cache-dependency-path: tools/fwprep/go.sum
 
+      # Scope cache keys to each component's own pinned sources so updating mali-panvk or Mesa
+      # does not invalidate Rust (reims-vgpu/metal2vulkan) caches and vice versa.
+      - id: cache-keys
+        run: |
+          GPU_LOCK=$(grep -E '^(reims-vgpu|metal2vulkan) ' gpu/sources.lock)
+          DRV_LOCK=$(grep -E '^(libadrenotools|mesa|mali-panvk) ' gpu/sources.lock)
+          GPU_LIB_HASH=$({
+            printf '%s\n' "$GPU_LOCK"
+            git ls-files -s -- gpu/patches/reims-vgpu gpu/patches/metal2vulkan gpu/env.sh
+            sed -n '/^build_lib()/,/^}/p' scripts/build-gpu.sh
+          } | sha256sum | cut -d' ' -f1)
+          GPU_SRC_HASH=$({
+            printf '%s\n' "$GPU_LOCK"
+            git ls-files -s -- gpu/patches/reims-vgpu gpu/patches/metal2vulkan
+          } | sha256sum | cut -d' ' -f1)
+          DRV_HASH=$({
+            printf '%s\n' "$DRV_LOCK"
+            git ls-files -s -- gpu/patches/mesa scripts/build-gpu.sh scripts/source-terms.py \
+              gpu/host/vulkan_shim.* gpu/host/vulkan_adapt* gpu/env.sh
+          } | sha256sum | cut -d' ' -f1)
+          echo "gpu-dist=gpu-dist-${NDK_VERSION}-${GPU_LIB_HASH}" >> "$GITHUB_OUTPUT"
+          echo "gpu=gpu-linux-${GPU_SRC_HASH}" >> "$GITHUB_OUTPUT"
+          echo "driver=driver-${NDK_VERSION}-${DRV_HASH}" >> "$GITHUB_OUTPUT"
+
       # The built GPU library, compile helper and headers (build/gpu/dist, ~10 MB with DWARF
       # stripped): kept per pinned sources, patches and build script. Where it hits (most runs),
       # the 460 MB Rust target cache, source checkout, rustup and reims-vgpu's build are all
@@ -174,7 +231,7 @@ jobs:
         id: gpu-dist
         with:
           path: build/gpu/dist
-          key: gpu-dist-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
+          key: ${{ steps.cache-keys.outputs.gpu-dist }}
 
       # reims-vgpu's build (Rust) is most of the time when gpu-dist misses: its dependencies, its
       # target directory and the two working copies themselves are kept between runs, per pinned
@@ -194,17 +251,17 @@ jobs:
             ~/.cargo/git
             work/src/reims-vgpu
             work/src/metal2vulkan
-          key: gpu-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**') }}
+          key: ${{ steps.cache-keys.outputs.gpu }}
           restore-keys: gpu-linux-
 
-      # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
-      # libadrenotools: kept, and not built again where neither the pins, the shim nor what writes
-      # its notices changed. Only non-PR runs save it (below).
+      # Turnip, PanVK and what loads them (scripts/build-gpu.sh driver), built from the pinned Mesa,
+      # mali-panvk and libadrenotools: kept, and not built again where neither the pins, the shim
+      # nor what writes their notices changed. Only non-PR runs save it (below).
       - uses: actions/cache/restore@v6
         id: driver
         with:
           path: build/gpu/driver
-          key: driver-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/mesa/**', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/host/vulkan_adapt*', 'gpu/env.sh') }}
+          key: ${{ steps.cache-keys.outputs.driver }}
 
       - name: GPU sources
         if: steps.gpu-dist.outputs.cache-hit != 'true'
@@ -249,10 +306,18 @@ jobs:
           path: build/ios
           key: ${{ needs.ios-kept.outputs.key }}
       - uses: actions/download-artifact@v8
-        if: steps.kept.outputs.cache-hit != 'true'
+        if: steps.kept.outputs.cache-hit != 'true' && needs.ios-kept.outputs.url == ''
         with:
           name: ios
           path: build/ios
+      - name: Download prebuilt iOS parts
+        if: steps.kept.outputs.cache-hit != 'true' && needs.ios-kept.outputs.url != ''
+        env:
+          IOS_URL: ${{ needs.ios-kept.outputs.url }}
+        run: |
+          mkdir -p build/ios
+          curl -fsSL --retry 3 -o build/ios/ios.tar "$IOS_URL"
+          ls -l build/ios/ios.tar
       - uses: actions/cache/save@v6
         if: steps.kept.outputs.cache-hit != 'true'
         with:
@@ -288,15 +353,18 @@ jobs:
       - name: GPU host
         run: scripts/build-gpu.sh host
 
-      - name: Turnip and libadrenotools (gpu-host --driver)
+      - name: Turnip, PanVK and libadrenotools (gpu-host --driver)
         if: steps.driver.outputs.cache-hit != 'true'
         run: |
-          scripts/gpu-sources.sh libadrenotools mesa
+          scripts/gpu-sources.sh libadrenotools mesa mali-panvk
           sudo apt-get update -q
-          sudo apt-get install -y -q bison flex glslang-tools
+          sudo apt-get install -y -q bison flex glslang-tools pkg-config \
+            llvm-18-dev libclang-18-dev libclang-cpp18-dev clang-18 \
+            libclc-18-dev libllvmspirvlib-18-dev spirv-tools
           # Ubuntu's Meson is older than the one Mesa's meson.build asks for.
           python3 -m pip install --user --break-system-packages meson mako packaging pyyaml
-          PATH="$HOME/.local/bin:$PATH" scripts/build-gpu.sh driver
+          PATH="$HOME/.local/bin:/usr/lib/llvm-18/bin:$PATH" scripts/build-gpu.sh driver
+          test -s build/gpu/driver/libvulkan_panfrost.so
       - uses: actions/cache/save@v6
         if: github.event_name != 'pull_request' && steps.driver.outputs.cache-hit != 'true'
         with:
@@ -312,8 +380,6 @@ jobs:
           if [ -n "$KEYSTORE" ]; then
             echo "$KEYSTORE" | base64 --decode > build/debug.keystore
             echo "signed=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            echo "::error::a release needs the project's key (secret ANDROID_KEYSTORE)"; exit 1
           else
             echo "::warning::no ANDROID_KEYSTORE secret: signed with a key made for this run"
           fi

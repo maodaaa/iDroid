@@ -56,6 +56,32 @@ public class GpuDriverTest {
 
     public static void main(String[] args) throws Exception {
         checkAttempts();
+        List<Gpu.Driver> all = Arrays.asList(Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP, Gpu.Driver.PANVK);
+        if (!Gpu.applyDriverMode(all, Gpu.DriverMode.PANVK).equals(
+                Arrays.asList(Gpu.Driver.PANVK, Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP)))
+            throw new AssertionError("PanVK driver mode priority");
+        if (!Gpu.applyDriverMode(all, Gpu.DriverMode.TURNIP).equals(
+                Arrays.asList(Gpu.Driver.TURNIP, Gpu.Driver.SYSTEM, Gpu.Driver.PANVK)))
+            throw new AssertionError("Turnip driver mode priority");
+        if (!Gpu.applyDriverMode(all, Gpu.DriverMode.SYSTEM).equals(all))
+            throw new AssertionError("System driver mode priority");
+        if (!Arrays.asList(Gpu.PANVK_BASE_ENV).contains("MESA_VK_ENABLE_SUBMIT_THREAD=1")
+                || !Arrays.asList(Gpu.PANVK_BASE_ENV).contains("PANVK_CSF_POLL_US=500"))
+            throw new AssertionError("PanVK base env");
+        if (!Arrays.asList(Gpu.PanvkMode.FAST.env).contains("IDROID_PANVK_OVERLAY=1")
+                || !Arrays.asList(Gpu.PanvkMode.FAST.env).contains("IDROID_PANVK_ASYNC_FENCE=1")
+                || !Arrays.asList(Gpu.PanvkMode.FAST.env).contains("PANVK_DEBUG=no_wb_mmap"))
+            throw new AssertionError("PanVK fast mode env");
+        if (!Arrays.asList(Gpu.PanvkMode.FAST_HSR.env).contains("PANVK_DEBUG=no_wb_mmap,hsr_prepass")
+                || !Arrays.asList(Gpu.PanvkMode.FAST_HSR.env).contains("IDROID_PANVK_ASYNC_FENCE=1"))
+            throw new AssertionError("PanVK HSR mode env");
+        if (!Arrays.asList(Gpu.PanvkMode.CACHED.env).contains("PANVK_DEBUG=cached_before_coherent")
+                || !Arrays.asList(Gpu.PanvkMode.CACHED.env).contains("IDROID_PANVK_OVERLAY=1"))
+            throw new AssertionError("PanVK cached mode env");
+        if (!Arrays.asList(Gpu.PanvkMode.SAFE.env).contains("PANVK_DEBUG=no_wb_mmap,noafbc")
+                || !Arrays.asList(Gpu.PanvkMode.SAFE.env).contains("IDROID_PANVK_OVERLAY=0")
+                || !Arrays.asList(Gpu.PanvkMode.SAFE.env).contains("IDROID_PANVK_ASYNC_FENCE=0"))
+            throw new AssertionError("PanVK safe mode env");
         // At 8 GB there is no memory warning. The CPU result alone keeps the notice.
         if (!Gpu.Probe.SERVICES.cpuRendering() || !Gpu.Probe.NO_HOST.cpuRendering()
                 || !Gpu.Probe.REFUSED.cpuRendering() || Gpu.Probe.YES.cpuRendering()

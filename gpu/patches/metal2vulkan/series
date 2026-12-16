@@ -44,3 +44,9 @@ A-declared-heap-that-no-command-reaches-by-address-i.patch
 Refresh-the-runtime-fingerprint-API-and-shader-table.patch
 Lower-threadgroup-global-addresses-on-phi-edges.patch
 Runtime-align-narrowed-renderArea-to-at-least-64x32.patch
+Translator-a-two-plane-sample-takes-Metal-s-nearest-.patch
+Translator-a-slot-s-extended-range-decode-and-pixel-.patch
+Translator-a-two-plane-sample-addresses-Metal-s-near.patch
+Translator-a-slot-s-extended-range-decode-is-made-in.patch
+Translator-hoist-and-memoize-bound-texture-slot-occu.patch
+Runtime-allow-non-coherent-host-pointer-imports-on-a.patch

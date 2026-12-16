@@ -271,6 +271,7 @@
     <string name="settings_gpu_driver">GPU 驱动</string>
     <string name="settings_gpu_driver_auto">自动</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
+    <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">系统驱动</string>
     <string name="settings_turnip_mode">Turnip GPU 模式</string>
     <string name="settings_turnip_detail">%1$s · 下次启动时生效</string>
@@ -278,6 +279,12 @@
     <string name="settings_turnip_ubwc_hint">启用 UBWC 和标志提示</string>
     <string name="settings_turnip_ubwc">启用 UBWC</string>
     <string name="settings_turnip_sysmem">系统内存回退模式</string>
+    <string name="settings_panvk_mode">PanVK GPU 模式</string>
+    <string name="settings_panvk_detail">%1$s</string>
+    <string name="settings_panvk_fast">快速（一致性 + 叠加层）</string>
+    <string name="settings_panvk_fast_hsr">快速 + HSR 预处理</string>
+    <string name="settings_panvk_cached">缓存（实验性）</string>
+    <string name="settings_panvk_safe">安全模式</string>
     <string name="settings_performance">性能浮层</string>
     <string name="settings_performance_detail">显示交付帧率、屏幕刷新率和 iOS 请求帧率</string>
     <string name="settings_feedback">反馈问题</string>

@@ -256,6 +256,7 @@
     <string name="settings_gpu_driver">GPU sürücüsü</string>
     <string name="settings_gpu_driver_auto">Otomatik</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
+    <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">Sistem</string>
     <string name="settings_turnip_mode">Turnip GPU modu</string>
     <string name="settings_turnip_detail">%1$s</string>
@@ -263,6 +264,12 @@
     <string name="settings_turnip_ubwc_hint">UBWC açık + bayrak ipucu</string>
     <string name="settings_turnip_ubwc">UBWC açık</string>
     <string name="settings_turnip_sysmem">Sistem belleği yedeği</string>
+    <string name="settings_panvk_mode">PanVK GPU modu</string>
+    <string name="settings_panvk_detail">%1$s</string>
+    <string name="settings_panvk_fast">Hızlı (Tutarlı + Katman)</string>
+    <string name="settings_panvk_fast_hsr">Hızlı + HSR Ön Geçişi</string>
+    <string name="settings_panvk_cached">Önbellek (Deneysel)</string>
+    <string name="settings_panvk_safe">Güvenli</string>
     <string name="settings_performance">Performans katmanı</string>
     <string name="settings_performance_detail">Teslim edilen kare hızı, ekran yenileme hızı ve konuk hedefi</string>
     <string name="settings_feedback">Sorun bildir</string>

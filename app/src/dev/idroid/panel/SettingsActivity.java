@@ -467,15 +467,25 @@ public final class SettingsActivity extends Activity {
                     (button, checked) -> Gpu.chooseCpu(this, checked));
             ui.footer(cpu, Device.current(this).words(getString(R.string.display_next_boot)));
         }
-        if (Gpu.carriesTurnip(this)) {
+        boolean hasTurnip = Gpu.carriesTurnip(this);
+        boolean hasPanvk = Gpu.carriesPanvk(this);
+        if (hasTurnip || hasPanvk) {
             Gpu.DriverMode driver = Gpu.DriverMode.current(this);
-            Gpu.TurnipMode mode = Gpu.TurnipMode.current(this);
             LinearLayout gpu = group(getString(R.string.settings_advanced_graphics));
             row(gpu, getString(R.string.settings_gpu_driver), getString(driver.label),
-                    v -> chooseDriverMode(driver));
-            ui.row(gpu, getString(R.string.settings_turnip_mode),
-                    getString(R.string.settings_turnip_detail, getString(mode.label)),
-                    R.string.settings_turnip_help, v -> chooseTurnipMode(mode));
+                    v -> chooseDriverMode(driver, hasTurnip, hasPanvk));
+            if (hasTurnip) {
+                Gpu.TurnipMode mode = Gpu.TurnipMode.current(this);
+                ui.row(gpu, getString(R.string.settings_turnip_mode),
+                        getString(R.string.settings_turnip_detail, getString(mode.label)),
+                        R.string.settings_turnip_help, v -> chooseTurnipMode(mode));
+            }
+            if (hasPanvk) {
+                Gpu.PanvkMode mode = Gpu.PanvkMode.current(this);
+                ui.row(gpu, getString(R.string.settings_panvk_mode),
+                        getString(R.string.settings_panvk_detail, getString(mode.label)),
+                        R.string.settings_panvk_help, v -> choosePanvkMode(mode));
+            }
             ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
         }
         if (Device.current(this) == Device.PHONE) {
@@ -562,12 +572,20 @@ public final class SettingsActivity extends Activity {
         });
     }
 
-    private void chooseDriverMode(Gpu.DriverMode current) {
-        Gpu.DriverMode[] modes = Gpu.DriverMode.values();
-        String[] labels = new String[modes.length];
-        for (int i = 0; i < modes.length; i++) labels[i] = getString(modes[i].label);
-        ui.choose(getString(R.string.settings_gpu_driver), labels, current.ordinal(), which -> {
-            modes[which].save(this);
+    private void chooseDriverMode(Gpu.DriverMode current, boolean hasTurnip, boolean hasPanvk) {
+        java.util.List<Gpu.DriverMode> offered = new java.util.ArrayList<>();
+        offered.add(Gpu.DriverMode.AUTO);
+        if (hasTurnip) offered.add(Gpu.DriverMode.TURNIP);
+        if (hasPanvk) offered.add(Gpu.DriverMode.PANVK);
+        offered.add(Gpu.DriverMode.SYSTEM);
+        String[] labels = new String[offered.size()];
+        int checked = 0;
+        for (int i = 0; i < offered.size(); i++) {
+            labels[i] = getString(offered.get(i).label);
+            if (offered.get(i) == current) checked = i;
+        }
+        ui.choose(getString(R.string.settings_gpu_driver), labels, checked, which -> {
+            offered.get(which).save(this);
             render();
         });
     }
@@ -577,6 +595,16 @@ public final class SettingsActivity extends Activity {
         String[] labels = new String[modes.length];
         for (int i = 0; i < modes.length; i++) labels[i] = getString(modes[i].label);
         ui.choose(getString(R.string.settings_turnip_mode), labels, current.ordinal(), which -> {
+            modes[which].save(this);
+            render();
+        });
+    }
+
+    private void choosePanvkMode(Gpu.PanvkMode current) {
+        Gpu.PanvkMode[] modes = Gpu.PanvkMode.values();
+        String[] labels = new String[modes.length];
+        for (int i = 0; i < modes.length; i++) labels[i] = getString(modes[i].label);
+        ui.choose(getString(R.string.settings_panvk_mode), labels, current.ordinal(), which -> {
             modes[which].save(this);
             render();
         });

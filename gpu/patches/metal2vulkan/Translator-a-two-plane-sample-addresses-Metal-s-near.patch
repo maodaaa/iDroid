@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Watcharapong Namsaeng <kongwatcharapongemail@gmail.com>
+Date: Mon, 14 Dec 2026 09:51:57 +0700
+Subject: [PATCH] Translator: a two-plane sample addresses Metal's nearest
+ texel only where it reads one
+
+Each axis of a sample of a texture held as its planes worked out the
+nearest texel's index (floor(u n) placed by the axis's address mode,
+two remainders for a repeat and a mirror) before the sample chose
+between its nearest and its linear form. Only the nearest form reads
+that index, and since the change before it that form runs in a branch
+taken where the sampler is nearest: the index is now worked out there.
+A linear sample runs none of its integer remainders, which a GPU
+without an integer divider expands into long instruction sequences.
+Results are unchanged.
+
+Measured on a Mali-G610 MC6 (driver r54p1): the Home Screen wallpaper
+pass, a YCBCR8_420_2P IOSurface through a linear sampler, went from
+4.99 to 3.45 ms of GPU time; arithmetic instructions per fragment
+warp, scrolling the App Library, 24.5 -> 22.9.
+
+SEMANTICS_VERSION 2480 -> 2481: module words change.
+
+Upstream-Status: Pending
+Signed-off-by: Watcharapong Namsaeng <kongwatcharapongemail@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ .../metal2vulkan/src/lower/texture/planes.rs  | 29 ++++++++++++-------
+ 2 files changed, 20 insertions(+), 11 deletions(-)
+
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 92c5d2f5440199c069820f272a728a004e1275a0..193e4362032ec7b7aef026505dc27d78927bcac2 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2480;
++pub const SEMANTICS_VERSION: u32 = 2481;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulkan/src/lower/texture/planes.rs
+index ccbf665ddd73e281498f91aa8eb34739eb63623e..10bb7eac2cc3b9891e0e3907c99bce5e5e385647 100644
+--- a/crates/metal2vulkan/src/lower/texture/planes.rs
++++ b/crates/metal2vulkan/src/lower/texture/planes.rs
+@@ -1124,11 +1124,23 @@ struct Addressed {
+     clamp: Flag,
+     luma: SValue,
+     chroma: SValue,
+-    at: SValue,
+-    outside: Flag,
++    /// What the nearest texel's index takes ([`Addressed::texel`]): the axis, its class, the
++    /// coordinate and the luma texels, kept so that only a nearest read computes it.
++    index: (Axis, Class, SValue, (SValue, SValue)),
+     weight: Option<(SValue, SValue)>,
+ }
+ 
++impl Addressed {
++    /// The texel a nearest sample reads, `floor(u n)` addressed by the axis's mode, and whether
++    /// it is past the edge where the texture's texels there are the border colour.
++    fn texel(&self, fb: &mut FunctionBuilder<'_>) -> BResult<(SValue, Flag)> {
++        let (axis, class, u, (n, nf)) = self.index;
++        let t = fb.binary(BinOp::FMul, u, nf)?;
++        let i = fb.glsl(GlslOp::Floor, &[t])?;
++        texel_index(fb, (axis, class), i, (n, nf))
++    }
++}
++
+ /// [`Addressed`] of the coordinate `u` (an `f32`, normalized, any texel offset moved into it) on
+ /// an axis `axis` of `n` luma texels (a `u32`, and `nf` as an `f32`) and `nc` chroma texels (an
+ /// `f32`), of a texture whose chroma plane is subsampled where `subsampled` and whose texels are
+@@ -1165,10 +1177,6 @@ fn addressed(
+             either(fb, clamp, 1, |_| Ok(c), |_| Ok(u))?
+         }
+     };
+-    // The nearest texel `floor(u n)`.
+-    let t = fb.binary(BinOp::FMul, u, nf)?;
+-    let i = fb.glsl(GlslOp::Floor, &[t])?;
+-    let (at, outside) = texel_index(fb, (axis, class), i, (n, nf))?;
+     // The weight within a plane of `m` texels of a linear sample's two taps `floor(u m - 1/2)` and
+     // the one after, weighted `1 - f` and `f`.
+     let inside = |fb: &mut FunctionBuilder<'_>, m: SValue| -> BResult<SValue> {
+@@ -1210,8 +1218,7 @@ fn addressed(
+         clamp: class.clamp,
+         luma,
+         chroma,
+-        at,
+-        outside,
++        index: (axis, class, u, (n, nf)),
+         weight,
+     })
+ }
+@@ -1371,8 +1378,10 @@ pub(crate) fn sampled(
+     let t = along(fb, t_axis, 1)?;
+     let k = pick_f(fb, flags.white, 1.0, 0.0)?;
+     let nearest = |fb: &mut FunctionBuilder<'_>| -> BResult<SValue> {
+-        let at = fb.composite_construct(uv2, &[s.at, t.at])?;
+-        let outside = s.outside.or(fb, t.outside)?;
++        let (s_at, s_out) = s.texel(fb)?;
++        let (t_at, t_out) = t.texel(fb)?;
++        let at = fb.composite_construct(uv2, &[s_at, t_at])?;
++        let outside = s_out.or(fb, t_out)?;
+         texel_or_border(fb, held, planes, (at, outside), k)
+     };
+     let linear = |fb: &mut FunctionBuilder<'_>| -> BResult<SValue> {

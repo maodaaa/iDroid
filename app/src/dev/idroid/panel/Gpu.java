@@ -69,6 +69,7 @@ final class Gpu {
     enum DriverMode {
         AUTO(R.string.settings_gpu_driver_auto),
         TURNIP(R.string.settings_gpu_driver_turnip),
+        PANVK(R.string.settings_gpu_driver_panvk),
         SYSTEM(R.string.settings_gpu_driver_system);
 
         private static final String PREF = "gpu_driver_mode";
@@ -114,6 +115,44 @@ final class Gpu {
             String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, SAFE.name());
             try { return valueOf(saved); }
             catch (IllegalArgumentException e) { return SAFE; }
+        }
+
+        void save(Context c) {
+            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putString(PREF, name()).apply();
+        }
+    }
+
+    /** Base environment shared by all PanVK runs (CSF KCPU fences + fast submit & completion poll). */
+    static final String[] PANVK_BASE_ENV = {
+        "IDROID_VULKAN_DRIVER_NAME=" + PANVK,
+        "PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1",
+        "MESA_VK_ENABLE_SUBMIT_THREAD=1",
+        "PANVK_CSF_POLL_US=500",
+    };
+
+    enum PanvkMode {
+        FAST(R.string.settings_panvk_fast, "PANVK_DEBUG=no_wb_mmap",
+                "IDROID_PANVK_OVERLAY=1", "IDROID_PANVK_ASYNC_FENCE=1"),
+        FAST_HSR(R.string.settings_panvk_fast_hsr, "PANVK_DEBUG=no_wb_mmap,hsr_prepass",
+                "IDROID_PANVK_OVERLAY=1", "IDROID_PANVK_ASYNC_FENCE=1"),
+        CACHED(R.string.settings_panvk_cached, "PANVK_DEBUG=cached_before_coherent",
+                "IDROID_PANVK_OVERLAY=1", "IDROID_PANVK_ASYNC_FENCE=1"),
+        SAFE(R.string.settings_panvk_safe, "PANVK_DEBUG=no_wb_mmap,noafbc",
+                "IDROID_PANVK_OVERLAY=0", "IDROID_PANVK_ASYNC_FENCE=0");
+
+        private static final String PREF = "panvk_mode";
+        final int label;
+        final String[] env;
+
+        PanvkMode(int label, String... env) {
+            this.label = label;
+            this.env = env;
+        }
+
+        static PanvkMode current(Context c) {
+            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, FAST.name());
+            try { return valueOf(saved); }
+            catch (IllegalArgumentException e) { return FAST; }
         }
 
         void save(Context c) {
@@ -379,13 +418,8 @@ final class Gpu {
         if (hasDriver(c, Driver.TURNIP)) available.add(Driver.TURNIP);
         if (hasDriver(c, Driver.PANVK)) available.add(Driver.PANVK);
         DriverMode pref = DriverMode.current(c);
-        if (pref == DriverMode.TURNIP && available.contains(Driver.TURNIP)) {
-            available.remove(Driver.TURNIP);
-            available.add(0, Driver.TURNIP);
-            return available;
-        }
-        if (pref == DriverMode.SYSTEM) {
-            return available;
+        if (pref != DriverMode.AUTO) {
+            return applyDriverMode(available, pref);
         }
         String currentStamp = stamp(c);
         if (available.contains(Driver.TURNIP) && preferTurnip(home, currentStamp, Device.current(c))) {
@@ -422,8 +456,24 @@ final class Gpu {
                 && says(new File(home, "gpu-host.log"), 0, "(rt-device-lost)");
     }
 
+    static List<Driver> applyDriverMode(List<Driver> available, DriverMode pref) {
+        List<Driver> ordered = new ArrayList<>(available);
+        if (pref == DriverMode.TURNIP && ordered.contains(Driver.TURNIP)) {
+            ordered.remove(Driver.TURNIP);
+            ordered.add(0, Driver.TURNIP);
+        } else if (pref == DriverMode.PANVK && ordered.contains(Driver.PANVK)) {
+            ordered.remove(Driver.PANVK);
+            ordered.add(0, Driver.PANVK);
+        }
+        return ordered;
+    }
+
     static boolean carriesTurnip(Context c) {
         return hasDriver(c, Driver.TURNIP);
+    }
+
+    static boolean carriesPanvk(Context c) {
+        return hasDriver(c, Driver.PANVK);
     }
 
     private static List<String> driver(Context c, Driver drv) {
@@ -431,11 +481,14 @@ final class Gpu {
         if (drv == Driver.SYSTEM) return o;
         String libs = c.getApplicationInfo().nativeLibraryDir;
         if (drv == Driver.PANVK) {
-            Collections.addAll(o,
-                    "--env", "IDROID_VULKAN_DRIVER_NAME=" + PANVK,
-                    "--env", "PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1",
-                    "--env", "MESA_VK_ENABLE_SUBMIT_THREAD=1",
-                    "--driver", libs);
+            // PanVK's CSF kbase backend submits asynchronously and exports real kernel KCPU
+            // sync_file fences; keep Mesa's submit thread and a 500 us CSF poll fallback for
+            // low-latency frame pacing. Screen blinking and wallpaper tearing on non-coherent
+            // MediaTek mali_kbase are caused by BASE_MEM_CACHED_CPU (WB_MMAP) BOs, which the
+            // default FAST/FAST_HSR/SAFE modes avoid via PANVK_DEBUG=no_wb_mmap.
+            for (String env : PANVK_BASE_ENV) Collections.addAll(o, "--env", env);
+            for (String env : PanvkMode.current(c).env) Collections.addAll(o, "--env", env);
+            Collections.addAll(o, "--driver", libs);
         } else {
             Collections.addAll(o, "--env", "IDROID_VULKAN_DRIVER_NAME=" + TURNIP);
             for (String env : TurnipMode.current(c).env) Collections.addAll(o, "--env", env);

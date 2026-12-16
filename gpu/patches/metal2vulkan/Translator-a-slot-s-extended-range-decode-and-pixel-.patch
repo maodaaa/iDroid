@@ -1,0 +1,549 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Watcharapong Namsaeng <kongwatcharapongemail@gmail.com>
+Date: Mon, 14 Dec 2026 08:55:23 +0700
+Subject: [PATCH] Translator: a slot's extended-range decode and pixel scaling
+ run only where its word asks
+
+At a texture slot, every float sample, fetch, gather and read computed
+the extended-range (XR) decode of its texel and selected it by whether
+the slot's word names an XR format; through a sampler slot, every
+sample computed the pixel-coordinate scaling (a size query, a convert
+and a divide of the coordinate and any gradients) and selected it by
+whether the sampler's word states pixel coordinates. Both words are
+push constants, so each test holds alike for the whole draw: each
+computation now runs in a branch on its test, and the sample itself
+stays after the merge, its implicit derivatives in uniform control
+flow. Heap handles, whose tests can differ between pixels, keep the
+straight-line form. Results are unchanged.
+
+Measured on a Mali-G610 MC6 (driver r54p1) with the change before it,
+scrolling the App Library: arithmetic instructions per fragment warp
+27.5 -> 26.3, SFU 3.3 -> 3.1, load/store reads 13.3 -> 11.5.
+
+SEMANTICS_VERSION 2479 -> 2480: module words change.
+
+Upstream-Status: Pending
+Signed-off-by: Watcharapong Namsaeng <kongwatcharapongemail@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/metal2vulkan/src/cache/mod.rs          |   2 +-
+ crates/metal2vulkan/src/lower/sampler/emit.rs | 204 ++++++++++++++++--
+ crates/metal2vulkan/src/lower/sampler/mod.rs  |   8 +
+ .../src/lower/texture/extended_unorm.rs       | 160 ++++++++++++--
+ 4 files changed, 337 insertions(+), 37 deletions(-)
+
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 9796a7a118d946abc33b93abec59d28691e10e23..92c5d2f5440199c069820f272a728a004e1275a0 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2479;
++pub const SEMANTICS_VERSION: u32 = 2480;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+diff --git a/crates/metal2vulkan/src/lower/sampler/emit.rs b/crates/metal2vulkan/src/lower/sampler/emit.rs
+index 8b697539cf6d1fd8589d222b24fec775208ee683..8e68e2900104c1afc933b9d1e96f3593bc46dc82 100644
+--- a/crates/metal2vulkan/src/lower/sampler/emit.rs
++++ b/crates/metal2vulkan/src/lower/sampler/emit.rs
+@@ -932,26 +932,27 @@ fn sampled_value_live(
+         return with_word(cx, fb, &s.result, x, None);
+     }
+     let (mut coord, mut grad) = plane_and_gradients(cx, fb, s, grads)?;
++    let mut si = si;
+     // Pixel coordinates: the plane coordinate (or its texel's centre) and any gradient over the
+-    // level-0 size, always or behind the runtime sampler's word. A texture slot's through a
+-    // runtime sampler slot, times the pair's factor, made once.
++    // level-0 size, always, behind a runtime sampler slot's word in a branch
++    // ([`pixel_branched`]), or selected by an argument buffer's sampler's word. A texture slot's
++    // through a runtime sampler slot, times the pair's factor, made once.
+     if let (Pixel::Spec(n), Source::Combined(key)) = (s.pixel, s.source) {
+         (coord, grad) = pair_scaled(cx, fb, s, (key, n), image, (coord, grad))?;
+-    } else if let Some(spec) = pixel_coordinates(cx, fb, s)? {
+-        let img = fb.image(si)?;
+-        let zero = fb.u32_const(0)?;
+-        let zero = fb.module().const_value(zero)?;
+-        let size = fb.query(ImageQuery::SizeLod(zero), img)?;
+-        let size_lanes = image.plane + u8::from(image.arrayed);
+-        let position = centre(cx, fb, s, image)?;
+-        (coord, grad) = scaled(
+-            fb,
+-            s.lanes,
+-            (size, size_lanes),
+-            spec,
+-            position,
+-            (coord, grad),
+-        )?;
++    } else {
++        match (pixel_coordinates(cx, fb, s)?, s.pixel) {
++            (None, _) => {}
++            (Some(Some(spec)), Pixel::Spec(_)) => {
++                (coord, grad) =
++                    pixel_branched(cx, fb, s, (parts.img, image), spec, (coord, grad))?;
++                // A sampled image is consumed in the block that makes it: the merge's own.
++                si = fb.sampled_image(parts.img, parts.sampler)?;
++            }
++            (Some(spec), _) => {
++                let img = fb.image(si)?;
++                (coord, grad) = pixel_scaled(cx, fb, s, (img, image), spec, (coord, grad))?;
++            }
++        }
+     }
+     // The plane coordinate as the sample reads it (pixel coordinates scaled), whose derivatives a
+     // bias past the device's limit scales.
+@@ -1050,6 +1051,86 @@ fn sampled_value_live(
+     texel_value(cx, fb, s, image, texel)
+ }
+ 
++/// A plane coordinate and its explicit gradients, if any.
++type Placed = (SValue, Option<(SValue, SValue)>);
++
++/// The values of `placed` in order: the coordinate, then each gradient.
++fn placed_parts((coord, grad): Placed) -> Vec<SValue> {
++    match grad {
++        Some((dx, dy)) => vec![coord, dx, dy],
++        None => vec![coord],
++    }
++}
++
++/// Pixel coordinates `at` of sampling `s` of `image` through its image `img` (an `OpImage` or a
++/// loaded image): the coordinate (or its texel's centre, [`centre`]) and any gradient over the
++/// level-0 size, which the image's size query gives, always where `spec` is `None`, else selected
++/// where it holds ([`scaled`]).
++fn pixel_scaled(
++    cx: &mut EmitCx<'_>,
++    fb: &mut FunctionBuilder<'_>,
++    s: &Sampling,
++    (img, image): (SValue, CombinedImage),
++    spec: Option<SValue>,
++    at: Placed,
++) -> BResult<Placed> {
++    let zero = fb.u32_const(0)?;
++    let zero = fb.module().const_value(zero)?;
++    let size = fb.query(ImageQuery::SizeLod(zero), img)?;
++    let size_lanes = image.plane + u8::from(image.arrayed);
++    let position = centre(cx, fb, s, image)?;
++    scaled(fb, s.lanes, (size, size_lanes), spec, position, at)
++}
++
++/// Pixel coordinates `at` of sampling `s` through a runtime sampler slot whose word states pixel
++/// coordinates where `spec` holds: [`pixel_scaled`] in a branch taken where it does, `at` as it is
++/// elsewhere, merged. The word is a push field, uniform over the call, so the branch never
++/// diverges and the sample after the merge stays in uniform control flow, its implicit
++/// derivatives taken of the merged coordinate as of the selected one; the branch holds the size
++/// query, the conversion, the quotient and a nearest pixel sampler's texel centre, which a
++/// normalized sampler, nearly every sampler a program binds, skips. Where `spec` holds the
++/// selection [`scaled`] would make hands back the scaled values, so the branch scales without it;
++/// elsewhere it would hand back `at`. `img` is the loaded image, not an `OpImage` of the sampled
++/// image, which is consumed in the block that makes it; the caller makes its sampled image again
++/// in the merge.
++fn pixel_branched(
++    cx: &mut EmitCx<'_>,
++    fb: &mut FunctionBuilder<'_>,
++    s: &Sampling,
++    (img, image): (SValue, CombinedImage),
++    spec: SValue,
++    at: Placed,
++) -> BResult<Placed> {
++    let scale = move |fb: &mut FunctionBuilder<'_>, cx: &mut EmitCx<'_>| {
++        pixel_scaled(cx, fb, s, (img, image), None, at)
++    };
++    match placed_where(fb, cx, spec, at, scale)? {
++        Some(placed) => Ok(placed),
++        None => Err(cx.fail("pixel coordinates without their merged values")),
++    }
++}
++
++/// `scale`'s placed values in a branch taken where `spec` holds, `at` as it is elsewhere, merged
++/// by a phi each; `None` where the merge does not hold `at`'s shape.
++fn placed_where<'a, C>(
++    fb: &mut FunctionBuilder<'_>,
++    ctx: &mut C,
++    spec: SValue,
++    at: Placed,
++    scale: impl FnOnce(&mut FunctionBuilder<'_>, &mut C) -> BResult<Placed> + 'a,
++) -> BResult<Option<Placed>> {
++    let kept = placed_parts(at);
++    let then: ArmFn<'a, C> =
++        Box::new(move |fb, ctx| Ok(ArmEnd::FallThrough(placed_parts(scale(fb, ctx)?))));
++    let keep: ArmFn<'a, C> = Box::new(move |_, _| Ok(ArmEnd::FallThrough(kept)));
++    let Merged(merged) = fb.if_(ctx, spec, then, Some(keep))?;
++    Ok(match (&merged[..], at.1) {
++        (&[coord], None) => Some((coord, None)),
++        (&[coord, dx, dy], Some(_)) => Some((coord, Some((dx, dy)))),
++        _ => None,
++    })
++}
++
+ /// The plane coordinate of `s`, read from the AIR operand as given: the device's sampler, and an
+ /// emulation's arithmetic, read a subnormal coordinate as the device does.
+ pub(super) fn plane_coord(
+@@ -2104,6 +2185,95 @@ fn extended_value(
+ #[cfg(test)]
+ mod axis_tests;
+ 
++#[cfg(test)]
++mod pixel_tests {
++    use crate::spirv::builder::ModuleBuilder;
++    use crate::spirv::ir::{BinOp, ExecMode, ExecModel, Inst, MemAccess, Merge, Type};
++
++    /// A runtime sampler slot's pixel coordinates are scaled in a branch on its word's test alone:
++    /// the block that opens the sampling holds no quotient and ends in a selection on the test,
++    /// one arm divides the coordinate and both gradients by the size, the other hands them back as
++    /// they are, and the merge takes a phi of each.
++    #[test]
++    fn a_runtime_sampler_s_pixel_coordinates_are_scaled_only_where_its_word_states_them() {
++        let mut b = ModuleBuilder::new();
++        let void = b.ty(Type::Void).expect("void");
++        let u = (b.ty(Type::Int {
++            width: 32,
++            signed: false,
++        }))
++        .expect("u32");
++        let uvec2 = b.ty(Type::Vector { elem: u, len: 2 }).expect("uvec2");
++        let mut f = b.function(void).expect("function");
++        let zero = f.u32_const(0).expect("zero");
++        let var = f.local_var(u, Some(zero)).expect("the word's variable");
++        let at = f.var_ptr(var).expect("its pointer");
++        let word = f.load(at, MemAccess::default()).expect("the word");
++        let size = f
++            .composite_construct(uvec2, &[word, word])
++            .expect("the size");
++        let one = f.u32_const(1).expect("one");
++        let one = f.module().const_value(one).expect("one's value");
++        let spec = f.binary(BinOp::IEqual, word, one).expect("the word's test");
++        let coord = super::f32_splat(&mut f, 0.5f32.to_bits(), 2).expect("the coordinate");
++        let dx = super::f32_splat(&mut f, 0.25f32.to_bits(), 2).expect("dx");
++        let dy = super::f32_splat(&mut f, 0.125f32.to_bits(), 2).expect("dy");
++        let placed = (coord, Some((dx, dy)));
++        let scale = |fb: &mut crate::spirv::builder::FunctionBuilder<'_>, _: &mut ()| {
++            super::scaled(fb, 2, (size, 2), None, super::Centre::None, placed)
++        };
++        let merged = super::placed_where(&mut f, &mut (), spec, placed, scale).expect("the site");
++        assert!(
++            matches!(merged, Some((_, Some(_)))),
++            "the coordinate and both gradients merged"
++        );
++        f.ret(None).expect("return");
++        let main = f.finish().expect("finish");
++        let size = vec![ExecMode::LocalSize { x: 1, y: 1, z: 1 }];
++        b.entry(ExecModel::GLCompute, main, size).expect("entry");
++        let m = b.finalize().expect("finalize");
++        let blocks = m.blocks();
++        assert_eq!(
++            blocks.len(),
++            4,
++            "the sampling's block, two arms and the merge"
++        );
++        let quotients = |i: usize| {
++            (blocks[i].insts.iter())
++                .filter(|n| {
++                    matches!(
++                        n.inst,
++                        Inst::Binary {
++                            op: BinOp::FDiv,
++                            ..
++                        }
++                    )
++                })
++                .count()
++        };
++        assert_eq!(quotients(0), 0, "the sampling's block divides nothing");
++        assert!(
++            matches!(blocks[0].merge, Some(Merge::Selection { .. })),
++            "the sampling's block opens a selection"
++        );
++        let term = format!("{:?}", blocks[0].term);
++        assert!(
++            term.contains(&format!("cond: {spec:?}")),
++            "the selection is on the word's test: {term}"
++        );
++        let arms: Vec<usize> = (1..3).map(quotients).collect();
++        assert!(
++            arms.contains(&3) && arms.contains(&0),
++            "one arm divides the coordinate and both gradients, the other nothing: {arms:?}"
++        );
++        assert_eq!(
++            blocks[3].phis.len(),
++            3,
++            "a phi each for the coordinate and the gradients"
++        );
++    }
++}
++
+ #[cfg(test)]
+ mod centre_tests;
+ 
+diff --git a/crates/metal2vulkan/src/lower/sampler/mod.rs b/crates/metal2vulkan/src/lower/sampler/mod.rs
+index dedcfac2289833b0441b58b2d14a3e1729315f91..f9c4084b54174b1e07f9c1bf1e0e47bf94fd93d9 100644
+--- a/crates/metal2vulkan/src/lower/sampler/mod.rs
++++ b/crates/metal2vulkan/src/lower/sampler/mod.rs
+@@ -868,6 +868,14 @@ impl Sampling {
+                 (Pixel::None, _) => 0,
+                 _ => 48,
+             }
++            // A runtime sampler slot's pixel coordinates scaled in a branch on its word
++            // (`emit::pixel_branched`): the merge, the conditional branch, three labels, two
++            // branches, a phi for the coordinate and each gradient, and the sampled image made
++            // again in the merge.
++            + match self.pixel {
++                Pixel::Spec(_) => 48,
++                _ => 0,
++            }
+     }
+ }
+ 
+diff --git a/crates/metal2vulkan/src/lower/texture/extended_unorm.rs b/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
+index 7055658ca2ac35a94f3b33a0e8102efd4fc31115..34c2bc456fa1928bdf943622edcbf32c978724b2 100644
+--- a/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
++++ b/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
+@@ -12,10 +12,16 @@
+ //! and `HANDLE_WORD`; [`handle_marks`]). So each `float` or `half` sample,
+ //! gather and read of a sampled image keeps the device's value, maps each of its lanes to Metal's
+ //! value as below, and selects the mapped lane where the word names one of these formats and the
+-//! lane holds a channel's code ([`decoded`]). The site adds no block: its arithmetic runs on every
+-//! texture, and the word's test, the lanes' flags and each lane's constants (the binding's
+-//! decode) are made once per texture slot in the function's first block, a heap element's at its
+-//! site:
++//! lane holds a channel's code ([`decoded`]). The word's test, the lanes' flags and each lane's
++//! constants (the binding's decode) are made once per texture slot in the function's first block,
++//! a heap element's at its site. A heap element's site adds no block: its arithmetic runs on every
++//! texture, as its handle may differ between invocations. A slot's site runs its arithmetic in a
++//! branch taken only where the slot's word names one of these formats ([`gated`]): the word is a
++//! push field, uniform over the draw or dispatch, so the branch never diverges, and a texture of
++//! any other format, nearly every texture a program samples, skips the code space, the clamp, the
++//! value and the selection (at a `vec4` sample seven vector instructions and a `Select`, which a
++//! GPU of scalar lanes issues once per component) and takes the device's value as it is, which
++//! is what the selection hands back there, no lane mapped. The decode itself:
+ //!
+ //! - **The code space.** `w = u · m`, where `m` is the field's maximum over the code's step:
+ //!   `1023` for `BGR10_XR`'s 10-bit field, `65535 / 64` for `BGRA10_XR`'s 16-bit field, whose
+@@ -66,6 +72,7 @@ use crate::lower::arith::legal::{FloatFmt, Form, Held};
+ use crate::lower::arith::narrow;
+ use crate::lower::emit::EmitCx;
+ use crate::metal::PixelFormat;
++use crate::spirv::builder::constructs::{ArmEnd, ArmFn};
+ use crate::spirv::builder::FunctionBuilder;
+ use crate::spirv::error::BResult;
+ use crate::spirv::ids::{TypeId, Value as SValue};
+@@ -106,8 +113,10 @@ const _: () = {
+ /// The estimated words the decode adds at a site: the code space, a filter's decorated difference
+ /// or a texel's nudge and floor, the clamp, the value's two products and decorated sum, and the
+ /// selection; a heap element's site adds its decode, with its handle's `RGB10A8_2P_XR10` test and
+-/// that format's bits ([`planes_bits`]; about 26 words), a slot's binding its decode once.
+-pub(crate) const ARM_WORDS: u32 = 74;
++/// that format's bits ([`planes_bits`]; about 26 words), a slot's binding its decode once, and a
++/// slot's site its branch ([`gated`]: the merge, the conditional branch, three labels, two
++/// branches and the phi, about 24 words).
++pub(crate) const ARM_WORDS: u32 = 98;
+ 
+ /// The bound of a lane that is not alpha's: past every value of the code space (`[0, 1024)`, a
+ /// filter's included), and finite, so no device's float controls change its clamp.
+@@ -165,6 +174,9 @@ pub(crate) enum Word {
+ /// site for a heap element, whose handle is the site's.
+ #[derive(Clone, Debug)]
+ struct Decode {
++    /// Whether the word names a format of this module (a `bool`): where it does not, no lane is
++    /// mapped (`mapped` is false in every lane), so the site's value is the device's.
++    named: SValue,
+     /// Each lane the decode maps (`bool`s): a channel's code (module docs) of a texture whose
+     /// word names a format of this module.
+     mapped: SValue,
+@@ -181,21 +193,23 @@ struct Decode {
+ 
+ impl Decode {
+     fn parts(self) -> Vec<SValue> {
+-        let mut parts = vec![self.mapped, self.scale, self.low, self.high];
++        let mut parts = vec![self.named, self.mapped, self.scale, self.low, self.high];
+         parts.extend(self.nudge);
+         parts
+     }
+ 
+     fn of(parts: &[SValue]) -> Option<Decode> {
+         match *parts {
+-            [mapped, scale, low, high] => Some(Decode {
++            [named, mapped, scale, low, high] => Some(Decode {
++                named,
+                 mapped,
+                 scale,
+                 low,
+                 high,
+                 nudge: None,
+             }),
+-            [mapped, scale, low, high, nudge] => Some(Decode {
++            [named, mapped, scale, low, high, nudge] => Some(Decode {
++                named,
+                 mapped,
+                 scale,
+                 low,
+@@ -386,10 +400,12 @@ fn heap_test(fb: &mut FunctionBuilder<'_>, h: SValue) -> BResult<Tested> {
+ /// device's robustness bounds), each code lane is 0 where it says the read is outside, Metal's
+ /// out-of-bounds texel.
+ ///
+-/// Straight-line: the site computes the mapped value of every lane and selects it where the
+-/// binding's decode maps the lane (`Decode::mapped`), so it adds no block, branch or phi. A
+-/// slot's decode is made once per binding in the function's first block
+-/// ([`EmitCx::extended_decode`]); a heap element's at the site, from its handle.
++/// The site computes the mapped value of every lane and selects it where the binding's decode
++/// maps the lane (`Decode::mapped`). A slot's decode is made once per binding in the function's
++/// first block ([`EmitCx::extended_decode`]), and its site runs that arithmetic only in a branch
++/// on the decode's word test ([`gated`]), which is uniform over the call. A heap element's decode
++/// is made at the site, from its handle, which may differ between invocations, and its site stays
++/// straight-line, with no block, branch or phi.
+ pub(crate) fn decoded(
+     cx: &mut EmitCx<'_>,
+     fb: &mut FunctionBuilder<'_>,
+@@ -401,24 +417,64 @@ pub(crate) fn decoded(
+     let n = width(fb, x)?;
+     let k = match word {
+         Word::Slot(index) => {
+-            let count = 4 + u8::from(source == Source::Texel);
++            let count = 5 + u8::from(source == Source::Texel);
+             let key = (index, lanes.key(source), n, count);
+             let parts = cx.extended_decode(fb, key, |cx, fb| {
+                 let w = super::identity_word(cx, fb, index)?;
+                 let tested = slot_test(fb, w)?;
+                 Ok(decode(fb, tested, (lanes, source), n)?.parts())
+             })?;
+-            match Decode::of(&parts) {
+-                Some(k) => k,
+-                None => return Err(cx.fail("an extended-range decode without its parts")),
+-            }
++            let Some(k) = Decode::of(&parts) else {
++                return Err(cx.fail("an extended-range decode without its parts"));
++            };
++            return match gated(fb, cx, k, x, in_range)?[..] {
++                [v] => Ok(v),
++                _ => Err(cx.fail("an extended-range decode without its merged value")),
++            };
+         }
+         Word::Heap(h) => {
+             let tested = heap_test(fb, h)?;
+             decode(fb, tested, (lanes, source), n)?
+         }
+     };
+-    let v = mapped(fb, &k, x)?;
++    selected(fb, &k, x, in_range)
++}
++
++/// The value of `x` under decode `k` ([`selected`]) in a branch taken where the decode's word
++/// names a format of this module (`Decode::named`), else `x` itself, merged by one phi. Where the
++/// word names none, the decode's word bits are 0 ([`decode`]), so no lane's border bits read as a
++/// channel's code ([`flags`]), `k.mapped` is false in every lane and [`selected`] hands back `x`:
++/// the branch's value is the same in every case, with the arithmetic skipped where it would be
++/// discarded. `in_range`, where given, runs in the branch alone; it only emits instructions of
++/// values that dominate the site. A slot's word is a push field, so `named` is uniform over the
++/// call and the branch never diverges; the branch holds no sample, so it takes no implicit
++/// derivative.
++fn gated<C>(
++    fb: &mut FunctionBuilder<'_>,
++    ctx: &mut C,
++    k: Decode,
++    x: SValue,
++    in_range: Option<InRange<'_>>,
++) -> BResult<Vec<SValue>> {
++    let named = k.named;
++    let then: ArmFn<'_, C> = Box::new(move |fb, _| {
++        let v = selected(fb, &k, x, in_range)?;
++        Ok(ArmEnd::FallThrough(vec![v]))
++    });
++    let keep: ArmFn<'_, C> = Box::new(move |_, _| Ok(ArmEnd::FallThrough(vec![x])));
++    Ok(fb.if_(ctx, named, then, Some(keep))?.0)
++}
++
++/// The value of `x` under decode `k`: each lane's mapped value ([`mapped`]), 0 in each lane where
++/// `in_range` says the read is outside, selected where `k` maps the lane, else `x`'s lane.
++fn selected(
++    fb: &mut FunctionBuilder<'_>,
++    k: &Decode,
++    x: SValue,
++    in_range: Option<InRange<'_>>,
++) -> BResult<SValue> {
++    let n = width(fb, x)?;
++    let v = mapped(fb, k, x)?;
+     let v = match in_range {
+         Some(f) => {
+             let ok = f(fb)?;
+@@ -539,6 +595,7 @@ fn decode(
+     let low = fb.select(alpha, lo, below)?;
+     let high = fb.select(alpha, hi, above)?;
+     Ok(Decode {
++        named: tested.named,
+         mapped,
+         scale,
+         low,
+@@ -945,6 +1002,71 @@ mod tests {
+             .collect()
+     }
+ 
++    /// A slot's site runs the decode's arithmetic in a branch on the word's test alone: the block
++    /// that opens the site holds none of it and ends in a selection on `Decode::named`, one arm
++    /// computes and selects the mapped value, the other hands back the device's value, and the
++    /// merge takes one phi of the two.
++    #[test]
++    fn a_slot_s_site_computes_the_decode_only_where_its_word_names_a_format_of_the_module() {
++        use crate::spirv::builder::ModuleBuilder;
++        use crate::spirv::ir::{BinOp, ExecMode, ExecModel, Inst, MemAccess, Merge, Type};
++        let mut b = ModuleBuilder::new();
++        let void = b.ty(Type::Void).expect("void");
++        let u = (b.ty(Type::Int {
++            width: 32,
++            signed: false,
++        }))
++        .expect("u32");
++        let mut f = b.function(void).expect("function");
++        let zero = f.u32_const(0).expect("zero");
++        let var = f.local_var(u, Some(zero)).expect("the word's variable");
++        let at = f.var_ptr(var).expect("its pointer");
++        let word = f.load(at, MemAccess::default()).expect("the word");
++        let tested = super::slot_test(&mut f, word).expect("the test");
++        let named = tested.named;
++        let lanes = (super::Lanes::Texel, super::Source::Filtered);
++        let k = super::decode(&mut f, tested, lanes, 4).expect("the decode");
++        let x = super::splat_f32(&mut f, 4, 0.5).expect("the device's value");
++        let merged = super::gated(&mut f, &mut (), k, x, None).expect("the site");
++        assert_eq!(merged.len(), 1, "one merged value");
++        f.ret(None).expect("return");
++        let main = f.finish().expect("finish");
++        let size = vec![ExecMode::LocalSize { x: 1, y: 1, z: 1 }];
++        b.entry(ExecModel::GLCompute, main, size).expect("entry");
++        let m = b.finalize().expect("finalize");
++        let blocks = m.blocks();
++        assert_eq!(blocks.len(), 4, "the site's block, two arms and the merge");
++        let products = |i: usize| {
++            (blocks[i].insts.iter())
++                .filter(|n| {
++                    matches!(
++                        n.inst,
++                        Inst::Binary {
++                            op: BinOp::FMul,
++                            ..
++                        }
++                    )
++                })
++                .count()
++        };
++        assert_eq!(products(0), 0, "the site's block computes no code space");
++        assert!(
++            matches!(blocks[0].merge, Some(Merge::Selection { .. })),
++            "the site's block opens a selection"
++        );
++        let cond = format!("{:?}", blocks[0].term);
++        assert!(
++            cond.contains(&format!("cond: {named:?}")),
++            "the selection is on the word's test: {cond}"
++        );
++        let arms: Vec<usize> = (1..3).map(products).collect();
++        assert!(
++            arms.contains(&3) && arms.contains(&0),
++            "one arm computes the code space and the value's two products, the other none: {arms:?}"
++        );
++        assert_eq!(blocks[3].phis.len(), 1, "the merge's one phi");
++    }
++
+     /// A binding's decode, its word's test included, adds four instructions for
+     /// `RGB10A8_2P_XR10` at a slot and five at a heap element: the range test's `IEqual` or the
+     /// handle's mark test (`BitwiseAnd`, `IEqual`), and `planes_bits`' three. The rest is the

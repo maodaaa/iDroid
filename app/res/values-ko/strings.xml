@@ -271,6 +271,12 @@
     <string name="settings_turnip_ubwc_hint">UBWC 켬 + 플래그 힌트</string>
     <string name="settings_turnip_ubwc">UBWC 켬</string>
     <string name="settings_turnip_sysmem">Sysmem 대체 모드</string>
+    <string name="settings_panvk_mode">PanVK GPU 모드</string>
+    <string name="settings_panvk_detail">%1$s</string>
+    <string name="settings_panvk_fast">빠름(일관성 + 오버레이)</string>
+    <string name="settings_panvk_fast_hsr">빠름 + HSR 프리패스</string>
+    <string name="settings_panvk_cached">캐시(실험적)</string>
+    <string name="settings_panvk_safe">안전</string>
     <string name="update_title_beta">베타 빌드 %1$s을(를) 사용할 수 있습니다 (현재 %2$s)</string>
 
     <!-- Diagnostics, crashes and the running notification. -->
@@ -313,6 +319,7 @@
     <string name="settings_gpu_driver_auto">자동</string>
     <string name="settings_gpu_driver_system">시스템</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
+    <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_mac_keyboard_button">떠 있는 키보드 버튼</string>
     <string name="settings_mac_keyboard_button_detail">오른쪽 아래 모서리에 ⌨ 버튼을 표시합니다. 상단 막대에서도 키보드를 계속 열 수 있습니다.</string>
     <string name="settings_shutdown_all">모든 인스턴스 끄기</string>
