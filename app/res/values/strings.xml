@@ -283,9 +283,9 @@
     <string name="settings_turnip_sysmem">Sysmem Fallback</string>
     <string name="settings_panvk_mode">PanVK GPU Mode</string>
     <string name="settings_panvk_detail">%1$s</string>
-    <string name="settings_panvk_fast">Fast (Cached + Overlay)</string>
+    <string name="settings_panvk_fast">Fast (Coherent + Overlay)</string>
     <string name="settings_panvk_fast_hsr">Fast + HSR Prepass</string>
-    <string name="settings_panvk_cached">Cached (Safe Display)</string>
+    <string name="settings_panvk_cached">Cached (Experimental)</string>
     <string name="settings_panvk_safe">Safe</string>
     <string name="settings_performance">Performance overlay</string>
     <string name="settings_performance_detail">Delivered frame rate, screen refresh and guest target</string>

@@ -254,9 +254,9 @@
     <string name="settings_turnip_sysmem">Fallback Sysmem</string>
     <string name="settings_panvk_mode">Mode GPU PanVK</string>
     <string name="settings_panvk_detail">%1$s</string>
-    <string name="settings_panvk_fast">Cepat (Cached + Overlay)</string>
+    <string name="settings_panvk_fast">Cepat (Koheren + Overlay)</string>
     <string name="settings_panvk_fast_hsr">Cepat + HSR Prepass</string>
-    <string name="settings_panvk_cached">Cached (Layar Aman)</string>
+    <string name="settings_panvk_cached">Cached (Eksperimental)</string>
     <string name="settings_panvk_safe">Aman</string>
     <string name="settings_feedback">Laporkan masalah</string>
     <string name="settings_feedback_detail">Di GitHub: laporan bug, pertanyaan, atau saran</string>

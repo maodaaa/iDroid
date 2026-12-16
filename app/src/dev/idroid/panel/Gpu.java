@@ -122,14 +122,22 @@ final class Gpu {
         }
     }
 
+    /** Base environment shared by all PanVK runs (CSF KCPU fences + fast submit & completion poll). */
+    static final String[] PANVK_BASE_ENV = {
+        "IDROID_VULKAN_DRIVER_NAME=" + PANVK,
+        "PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1",
+        "MESA_VK_ENABLE_SUBMIT_THREAD=1",
+        "PANVK_CSF_POLL_US=500",
+    };
+
     enum PanvkMode {
-        FAST(R.string.settings_panvk_fast, "PANVK_DEBUG=cached_before_coherent",
+        FAST(R.string.settings_panvk_fast, "PANVK_DEBUG=no_wb_mmap",
                 "IDROID_PANVK_OVERLAY=1", "IDROID_PANVK_ASYNC_FENCE=1"),
-        FAST_HSR(R.string.settings_panvk_fast_hsr, "PANVK_DEBUG=cached_before_coherent,hsr_prepass",
+        FAST_HSR(R.string.settings_panvk_fast_hsr, "PANVK_DEBUG=no_wb_mmap,hsr_prepass",
                 "IDROID_PANVK_OVERLAY=1", "IDROID_PANVK_ASYNC_FENCE=1"),
         CACHED(R.string.settings_panvk_cached, "PANVK_DEBUG=cached_before_coherent",
-                "IDROID_PANVK_OVERLAY=0", "IDROID_PANVK_ASYNC_FENCE=0"),
-        SAFE(R.string.settings_panvk_safe, "PANVK_DEBUG=",
+                "IDROID_PANVK_OVERLAY=1", "IDROID_PANVK_ASYNC_FENCE=1"),
+        SAFE(R.string.settings_panvk_safe, "PANVK_DEBUG=no_wb_mmap,noafbc",
                 "IDROID_PANVK_OVERLAY=0", "IDROID_PANVK_ASYNC_FENCE=0");
 
         private static final String PREF = "panvk_mode";
@@ -473,13 +481,12 @@ final class Gpu {
         if (drv == Driver.SYSTEM) return o;
         String libs = c.getApplicationInfo().nativeLibraryDir;
         if (drv == Driver.PANVK) {
-            // Do not set MESA_VK_ENABLE_SUBMIT_THREAD=1: mali_kbase has no real DRM syncobj,
-            // so panvk_android.c relies on synchronous queue submits completing before
-            // vkQueuePresentKHR hands the buffer to SurfaceFlinger; an async submit thread
-            // races presentation and causes tearing/flickering.
-            Collections.addAll(o,
-                    "--env", "IDROID_VULKAN_DRIVER_NAME=" + PANVK,
-                    "--env", "PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1");
+            // PanVK's CSF kbase backend submits asynchronously and exports real kernel KCPU
+            // sync_file fences; keep Mesa's submit thread and a 500 us CSF poll fallback for
+            // low-latency frame pacing. Screen blinking and wallpaper tearing on non-coherent
+            // MediaTek mali_kbase are caused by BASE_MEM_CACHED_CPU (WB_MMAP) BOs, which the
+            // default FAST/FAST_HSR/SAFE modes avoid via PANVK_DEBUG=no_wb_mmap.
+            for (String env : PANVK_BASE_ENV) Collections.addAll(o, "--env", env);
             for (String env : PanvkMode.current(c).env) Collections.addAll(o, "--env", env);
             Collections.addAll(o, "--driver", libs);
         } else {

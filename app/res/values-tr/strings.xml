@@ -266,9 +266,9 @@
     <string name="settings_turnip_sysmem">Sistem belleği yedeği</string>
     <string name="settings_panvk_mode">PanVK GPU modu</string>
     <string name="settings_panvk_detail">%1$s</string>
-    <string name="settings_panvk_fast">Hızlı (Önbellek + Katman)</string>
+    <string name="settings_panvk_fast">Hızlı (Tutarlı + Katman)</string>
     <string name="settings_panvk_fast_hsr">Hızlı + HSR Ön Geçişi</string>
-    <string name="settings_panvk_cached">Önbellek (Güvenli Ekran)</string>
+    <string name="settings_panvk_cached">Önbellek (Deneysel)</string>
     <string name="settings_panvk_safe">Güvenli</string>
     <string name="settings_performance">Performans katmanı</string>
     <string name="settings_performance_detail">Teslim edilen kare hızı, ekran yenileme hızı ve konuk hedefi</string>

@@ -29,16 +29,22 @@ is below `metal2vulkan-runtime`'s Vulkan 1.3 floor (e.g. Vulkan 1.1.177).
    - Keeps refresh rate at 60 Hz only when running under `M2V_SMALL_FLOOR=1` (e.g. 2-core
      Mali-G57); GPUs that pass the standard floor keep native high refresh rates (e.g. 120 Hz).
    - Enables Mesa's size-bounded disk shader cache (`MESA_SHADER_CACHE_DIR`, 512 MiB).
-   - Keeps synchronous queue submission (omits `MESA_VK_ENABLE_SUBMIT_THREAD=1`) because
-     `mali_kbase` lacks real DRM syncobjs and async submission races `vkQueuePresentKHR`
-     (causing screen tearing and flickering).
+   - Keeps Mesa's async submit thread (`MESA_VK_ENABLE_SUBMIT_THREAD=1`) and lowers the CSF
+     completion safety poll fallback to 500 us (`PANVK_CSF_POLL_US=500`) for responsive frame
+     pacing; CSF already exports real kernel KCPU `sync_file` fences
+     (`BASE_KCPU_COMMAND_TYPE_CQS_WAIT_OPERATION` + `BASE_KCPU_COMMAND_TYPE_FENCE_SIGNAL`).
    - **Settings → Advanced Graphics → PanVK GPU Mode** (`Gpu.PanvkMode`):
-     - **Fast (Cached + Overlay)** *(default)*: sets `PANVK_DEBUG=cached_before_coherent` and
-       `IDROID_PANVK_OVERLAY=1` (`COMPOSER_OVERLAY` zero-copy HWC scanout).
-     - **Fast + HSR**: adds `hsr_prepass` for Valhall hidden-surface removal.
-     - **Cached (Safe Display)**: keeps `cached_before_coherent` with the non-overlay linear
-       `CPU_READ_OFTEN` display path (`IDROID_PANVK_OVERLAY=0`).
-     - **Safe**: disables `PANVK_DEBUG` and HWC overlay scanout for older Bifrost/Mali-G57 devices.
+     - **Fast (Coherent + Overlay)** *(default)*: sets `PANVK_DEBUG=no_wb_mmap` (avoids
+       non-coherent `BASE_MEM_CACHED_CPU` write-back BOs that cause screen blinking and
+       wallpaper tearing on MediaTek `mali_kbase`), `IDROID_PANVK_OVERLAY=1` (`COMPOSER_OVERLAY`
+       zero-copy HWC scanout), and `IDROID_PANVK_ASYNC_FENCE=1` (direct CSF `sync_file` fence
+       handoff to SurfaceFlinger).
+     - **Fast + HSR**: adds `hsr_prepass` for Valhall hidden-surface removal on top of
+       `no_wb_mmap`.
+     - **Cached (Experimental)**: enables `PANVK_DEBUG=cached_before_coherent` with overlay and
+       async fences for devices whose `WB_MMAP` CPU cache sync is flicker-free.
+     - **Safe**: sets `PANVK_DEBUG=no_wb_mmap,noafbc`, disables overlay (`IDROID_PANVK_OVERLAY=0`),
+       and polls the acquire fence on CPU (`IDROID_PANVK_ASYNC_FENCE=0`).
 
 ## Building
 
