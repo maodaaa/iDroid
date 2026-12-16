@@ -271,6 +271,12 @@
     <string name="settings_turnip_ubwc_hint">UBWC 켬 + 플래그 힌트</string>
     <string name="settings_turnip_ubwc">UBWC 켬</string>
     <string name="settings_turnip_sysmem">Sysmem 대체 모드</string>
+    <string name="settings_panvk_mode">PanVK GPU 모드</string>
+    <string name="settings_panvk_detail">%1$s</string>
+    <string name="settings_panvk_fast">빠름(캐시 + 오버레이)</string>
+    <string name="settings_panvk_fast_hsr">빠름 + HSR 프리패스</string>
+    <string name="settings_panvk_cached">캐시(안전 디스플레이)</string>
+    <string name="settings_panvk_safe">안전</string>
     <string name="update_title_beta">베타 빌드 %1$s을(를) 사용할 수 있습니다 (현재 %2$s)</string>
 
     <!-- Diagnostics, crashes and the running notification. -->

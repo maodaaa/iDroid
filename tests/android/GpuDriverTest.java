@@ -65,6 +65,13 @@ public class GpuDriverTest {
             throw new AssertionError("Turnip driver mode priority");
         if (!Gpu.applyDriverMode(all, Gpu.DriverMode.SYSTEM).equals(all))
             throw new AssertionError("System driver mode priority");
+        if (!Arrays.asList(Gpu.PanvkMode.FAST.env).contains("IDROID_PANVK_OVERLAY=1")
+                || !Arrays.asList(Gpu.PanvkMode.FAST.env).contains("PANVK_DEBUG=cached_before_coherent"))
+            throw new AssertionError("PanVK fast mode env");
+        if (!Arrays.asList(Gpu.PanvkMode.FAST_HSR.env).contains("PANVK_DEBUG=cached_before_coherent,hsr_prepass"))
+            throw new AssertionError("PanVK HSR mode env");
+        if (!Arrays.asList(Gpu.PanvkMode.SAFE.env).contains("IDROID_PANVK_OVERLAY=0"))
+            throw new AssertionError("PanVK safe mode env");
         // At 8 GB there is no memory warning. The CPU result alone keeps the notice.
         if (!Gpu.Probe.SERVICES.cpuRendering() || !Gpu.Probe.NO_HOST.cpuRendering()
                 || !Gpu.Probe.REFUSED.cpuRendering() || Gpu.Probe.YES.cpuRendering()

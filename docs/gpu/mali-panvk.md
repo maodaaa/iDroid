@@ -32,6 +32,13 @@ is below `metal2vulkan-runtime`'s Vulkan 1.3 floor (e.g. Vulkan 1.1.177).
    - Keeps synchronous queue submission (omits `MESA_VK_ENABLE_SUBMIT_THREAD=1`) because
      `mali_kbase` lacks real DRM syncobjs and async submission races `vkQueuePresentKHR`
      (causing screen tearing and flickering).
+   - **Settings → Advanced Graphics → PanVK GPU Mode** (`Gpu.PanvkMode`):
+     - **Fast (Cached + Overlay)** *(default)*: sets `PANVK_DEBUG=cached_before_coherent` and
+       `IDROID_PANVK_OVERLAY=1` (`COMPOSER_OVERLAY` zero-copy HWC scanout).
+     - **Fast + HSR**: adds `hsr_prepass` for Valhall hidden-surface removal.
+     - **Cached (Safe Display)**: keeps `cached_before_coherent` with the non-overlay linear
+       `CPU_READ_OFTEN` display path (`IDROID_PANVK_OVERLAY=0`).
+     - **Safe**: disables `PANVK_DEBUG` and HWC overlay scanout for older Bifrost/Mali-G57 devices.
 
 ## Building
 

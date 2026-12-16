@@ -122,6 +122,33 @@ final class Gpu {
         }
     }
 
+    enum PanvkMode {
+        FAST(R.string.settings_panvk_fast, "PANVK_DEBUG=cached_before_coherent", "IDROID_PANVK_OVERLAY=1"),
+        FAST_HSR(R.string.settings_panvk_fast_hsr, "PANVK_DEBUG=cached_before_coherent,hsr_prepass",
+                "IDROID_PANVK_OVERLAY=1"),
+        CACHED(R.string.settings_panvk_cached, "PANVK_DEBUG=cached_before_coherent", "IDROID_PANVK_OVERLAY=0"),
+        SAFE(R.string.settings_panvk_safe, "PANVK_DEBUG=", "IDROID_PANVK_OVERLAY=0");
+
+        private static final String PREF = "panvk_mode";
+        final int label;
+        final String[] env;
+
+        PanvkMode(int label, String... env) {
+            this.label = label;
+            this.env = env;
+        }
+
+        static PanvkMode current(Context c) {
+            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, FAST.name());
+            try { return valueOf(saved); }
+            catch (IllegalArgumentException e) { return FAST; }
+        }
+
+        void save(Context c) {
+            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putString(PREF, name()).apply();
+        }
+    }
+
     /** The user's choice to have iOS drawn on the CPU where the GPU cannot draw for it. */
     private static final String CPU_PREF = "cpu_rendering";
 
@@ -449,8 +476,9 @@ final class Gpu {
             // races presentation and causes tearing/flickering.
             Collections.addAll(o,
                     "--env", "IDROID_VULKAN_DRIVER_NAME=" + PANVK,
-                    "--env", "PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1",
-                    "--driver", libs);
+                    "--env", "PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1");
+            for (String env : PanvkMode.current(c).env) Collections.addAll(o, "--env", env);
+            Collections.addAll(o, "--driver", libs);
         } else {
             Collections.addAll(o, "--env", "IDROID_VULKAN_DRIVER_NAME=" + TURNIP);
             for (String env : TurnipMode.current(c).env) Collections.addAll(o, "--env", env);

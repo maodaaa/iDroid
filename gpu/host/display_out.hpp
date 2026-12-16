@@ -50,6 +50,8 @@ class DisplayOut {
     width_ = width, height_ = height, relay_ = relay;
     const char* drv = getenv("IDROID_VULKAN_DRIVER_NAME");
     panvk_ = drv && strcmp(drv, "libvulkan_panfrost.so") == 0;
+    const char* ovl = getenv("IDROID_PANVK_OVERLAY");
+    panvk_overlay_ = panvk_ && ovl && strcmp(ovl, "1") == 0;
     reader_ = make_reader(&window_);
     if (!reader_) return false;
     std::thread([this] { link_loop(); }).detach();
@@ -95,9 +97,10 @@ class DisplayOut {
   const GetId get_id_ = reinterpret_cast<GetId>(dlsym(RTLD_DEFAULT, "AHardwareBuffer_getId"));
 
   AImageReader* make_reader(ANativeWindow** window) {
-    // On ARM Mali with PanVK over mali_kbase, COMPOSER_OVERLAY selects vendor AFBC/tiled
-    // layouts that SurfaceFlinger shows black; linear uncompressed buffers stay zero-copy.
-    const uint64_t usage = panvk_
+    // On ARM Mali with older PanVK builds over mali_kbase, COMPOSER_OVERLAY could select vendor
+    // AFBC layouts that SurfaceFlinger shows black; IDROID_PANVK_OVERLAY=1 enables direct HWC
+    // overlay scanout for PanVK builds that already pass MALI_GRALLOC_USAGE_NO_AFBC.
+    const uint64_t usage = (panvk_ && !panvk_overlay_)
         ? (AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
            AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN)
         : (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY);
@@ -442,6 +445,7 @@ class DisplayOut {
   uint32_t width_ = 0, height_ = 0;
   std::string relay_;
   bool panvk_ = false;
+  bool panvk_overlay_ = false;
   ANativeWindow* window_ = nullptr;  // initial window, for graphics device creation only
 
   std::mutex lock_;  // all below

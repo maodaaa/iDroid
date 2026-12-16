@@ -480,6 +480,12 @@ public final class SettingsActivity extends Activity {
                         getString(R.string.settings_turnip_detail, getString(mode.label)),
                         R.string.settings_turnip_help, v -> chooseTurnipMode(mode));
             }
+            if (hasPanvk) {
+                Gpu.PanvkMode mode = Gpu.PanvkMode.current(this);
+                ui.row(gpu, getString(R.string.settings_panvk_mode),
+                        getString(R.string.settings_panvk_detail, getString(mode.label)),
+                        R.string.settings_panvk_help, v -> choosePanvkMode(mode));
+            }
             ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
         }
         if (Device.current(this) == Device.PHONE) {
@@ -589,6 +595,16 @@ public final class SettingsActivity extends Activity {
         String[] labels = new String[modes.length];
         for (int i = 0; i < modes.length; i++) labels[i] = getString(modes[i].label);
         ui.choose(getString(R.string.settings_turnip_mode), labels, current.ordinal(), which -> {
+            modes[which].save(this);
+            render();
+        });
+    }
+
+    private void choosePanvkMode(Gpu.PanvkMode current) {
+        Gpu.PanvkMode[] modes = Gpu.PanvkMode.values();
+        String[] labels = new String[modes.length];
+        for (int i = 0; i < modes.length; i++) labels[i] = getString(modes[i].label);
+        ui.choose(getString(R.string.settings_panvk_mode), labels, current.ordinal(), which -> {
             modes[which].save(this);
             render();
         });

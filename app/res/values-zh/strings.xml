@@ -279,6 +279,12 @@
     <string name="settings_turnip_ubwc_hint">启用 UBWC 和标志提示</string>
     <string name="settings_turnip_ubwc">启用 UBWC</string>
     <string name="settings_turnip_sysmem">系统内存回退模式</string>
+    <string name="settings_panvk_mode">PanVK GPU 模式</string>
+    <string name="settings_panvk_detail">%1$s</string>
+    <string name="settings_panvk_fast">快速（缓存 + 叠加层）</string>
+    <string name="settings_panvk_fast_hsr">快速 + HSR 预处理</string>
+    <string name="settings_panvk_cached">缓存（安全显示）</string>
+    <string name="settings_panvk_safe">安全模式</string>
     <string name="settings_performance">性能浮层</string>
     <string name="settings_performance_detail">显示交付帧率、屏幕刷新率和 iOS 请求帧率</string>
     <string name="settings_feedback">反馈问题</string>
