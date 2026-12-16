@@ -398,6 +398,18 @@ struct GonePorts {
 };
 GonePorts* g_gone = nullptr;
 
+// Fast-path scalar-only exchange: no struct payload, no SCM_RIGHTS control buffer, no heap
+// allocations. Used by kSwap, kPresent, kSurfaceLock, kSurfaceGone, kEventWait/Signal/Unname.
+bool exchange_plain(int fd, const gpulink::Request& rq, gpulink::Reply& rp) {
+  ssize_t n;
+  do n = send(fd, &rq, sizeof rq, MSG_NOSIGNAL);
+  while (n < 0 && errno == EINTR);
+  if (n != static_cast<ssize_t>(sizeof rq)) return false;
+  do n = recv(fd, &rp, sizeof rp, 0);
+  while (n < 0 && errno == EINTR);
+  return n == static_cast<ssize_t>(sizeof rp) && rp.struct_out_size == 0 && rp.scalars_out <= gpulink::kScalars;
+}
+
 // A request of no client's, on `fd`: the reply's result, kIOReturnNotReady where the host is
 // gone.
 int32_t plain_call(int fd, gpulink::Op op, std::initializer_list<uint64_t> in, uint64_t* out0 = nullptr) {
@@ -406,8 +418,7 @@ int32_t plain_call(int fd, gpulink::Op op, std::initializer_list<uint64_t> in, u
   rq.op = op;
   for (uint64_t v : in) rq.in[rq.scalars_in++] = v;
   gpulink::Reply rp{};
-  std::vector<uint8_t> bytes;
-  if (!exchange(fd, rq, nullptr, rp, bytes)) return kIOReturnNotReady;
+  if (!exchange_plain(fd, rq, rp)) return kIOReturnNotReady;
   if (out0) *out0 = rp.out[0];
   return rp.result;
 }
@@ -475,16 +486,24 @@ void tell_gone_ports() {
     names.assign(g_gone->names, g_gone->names + g_gone->count);
     g_gone->count = 0;
   }
-  // Keep one connection for the batch. On a broken link, resume with the next name.
+  // Keep one connection for the batch, packing up to gpulink::kScalars (16) port names per
+  // SOCK_SEQPACKET request. On a broken link, resume with the next chunk on a fresh socket.
   int fd = -1;
-  for (uint64_t name : names) {
+  gpulink::send_unname_batches(names.data(), names.size(), [&](const uint64_t* chunk, uint32_t n) {
     if (fd < 0) fd = take_plain();
-    if (fd < 0) return;
-    if (plain_call(fd, gpulink::kEventUnname, {name}) == kIOReturnNotReady) {
+    if (fd < 0) return false;
+    gpulink::Request rq{};
+    rq.magic = gpulink::kMagic;
+    rq.op = gpulink::kEventUnname;
+    rq.scalars_in = n;
+    for (uint32_t i = 0; i < n; ++i) rq.in[i] = chunk[i];
+    gpulink::Reply rp{};
+    if (!exchange_plain(fd, rq, rp)) {
       give_plain(fd, false);
       fd = -1;
     }
-  }
+    return true;
+  });
   if (fd >= 0) give_plain(fd, true);
 }
 

@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "display_link.h"
+#include "display_policy.hpp"
 
 class DisplayOut {
  public:
@@ -52,6 +53,9 @@ class DisplayOut {
     panvk_ = drv && strcmp(drv, "libvulkan_panfrost.so") == 0;
     const char* ovl = getenv("IDROID_PANVK_OVERLAY");
     panvk_overlay_ = panvk_ && ovl && strcmp(ovl, "1") == 0;
+    const char* af = getenv("IDROID_PANVK_ASYNC_FENCE");
+    panvk_async_fence_ = panvk_ && af && strcmp(af, "1") == 0;
+    max_images_ = idroid::display_policy::image_count(panvk_, getenv("IDROID_DISPLAY_IMAGES"));
     reader_ = make_reader(&window_);
     if (!reader_) return false;
     std::thread([this] { link_loop(); }).detach();
@@ -100,13 +104,10 @@ class DisplayOut {
     // On ARM Mali with older PanVK builds over mali_kbase, COMPOSER_OVERLAY could select vendor
     // AFBC layouts that SurfaceFlinger shows black; IDROID_PANVK_OVERLAY=1 enables direct HWC
     // overlay scanout for PanVK builds that already pass MALI_GRALLOC_USAGE_NO_AFBC.
-    const uint64_t usage = (panvk_ && !panvk_overlay_)
-        ? (AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-           AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN)
-        : (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY);
+    const uint64_t usage = idroid::display_policy::buffer_usage(panvk_, panvk_overlay_);
     AImageReader* reader = nullptr;
     media_status_t result = AImageReader_newWithUsage(static_cast<int32_t>(width_), static_cast<int32_t>(height_),
-                                                      AIMAGE_FORMAT_RGBA_8888, usage, kImages, &reader);
+                                                      AIMAGE_FORMAT_RGBA_8888, usage, max_images_, &reader);
     if (result != AMEDIA_OK || !reader) {
       say_("the display: no image reader (%d)", result);
       return nullptr;
@@ -218,10 +219,11 @@ class DisplayOut {
   // The reader's thread: a frame the library presented.
   void image_available(AImageReader* source) {
     std::unique_lock<std::mutex> hold(lock_);
-    if (source == reader_ && held_.size() == kImages) {
+    if (source == reader_ && held_.size() >= static_cast<size_t>(max_images_)) {
       // SurfaceFlinger may still be scanning out the oldest image.
       ++waited_;
-      image_released_.wait(hold, [&] { return held_.size() < kImages || retired_ || source != reader_; });
+      image_released_.wait(
+          hold, [&] { return held_.size() < static_cast<size_t>(max_images_) || retired_ || source != reader_; });
     }
     // The new producer may draw before the replacement call returns. Drain its
     // frames while there is no link. Never acquire from the retired reader.
@@ -233,9 +235,9 @@ class DisplayOut {
       if (++failures_ <= 5) say_("the display: no image of a presented frame (%d)", r);
       return;
     }
-    // PanVK's acquire fence is not always signalled cleanly across MediaTek SurfaceFlinger;
-    // wait here and publish without a fence only once the fence has signalled.
-    if (panvk_ && fence >= 0) {
+    // PanVK's acquire fence is not always signalled cleanly across older MediaTek SurfaceFlinger
+    // paths; wait here unless IDROID_PANVK_ASYNC_FENCE=1 forwards CSF's real KCPU sync_file fence.
+    if (idroid::display_policy::wait_acquire_fence_in_host(panvk_, panvk_async_fence_) && fence >= 0) {
       pollfd p = {fence, POLLIN, 0};
       int waited;
       do {
@@ -446,6 +448,8 @@ class DisplayOut {
   std::string relay_;
   bool panvk_ = false;
   bool panvk_overlay_ = false;
+  bool panvk_async_fence_ = false;
+  int32_t max_images_ = kImages;
   ANativeWindow* window_ = nullptr;  // initial window, for graphics device creation only
 
   std::mutex lock_;  // all below

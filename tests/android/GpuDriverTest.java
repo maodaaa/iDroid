@@ -66,11 +66,14 @@ public class GpuDriverTest {
         if (!Gpu.applyDriverMode(all, Gpu.DriverMode.SYSTEM).equals(all))
             throw new AssertionError("System driver mode priority");
         if (!Arrays.asList(Gpu.PanvkMode.FAST.env).contains("IDROID_PANVK_OVERLAY=1")
+                || !Arrays.asList(Gpu.PanvkMode.FAST.env).contains("IDROID_PANVK_ASYNC_FENCE=1")
                 || !Arrays.asList(Gpu.PanvkMode.FAST.env).contains("PANVK_DEBUG=cached_before_coherent"))
             throw new AssertionError("PanVK fast mode env");
-        if (!Arrays.asList(Gpu.PanvkMode.FAST_HSR.env).contains("PANVK_DEBUG=cached_before_coherent,hsr_prepass"))
+        if (!Arrays.asList(Gpu.PanvkMode.FAST_HSR.env).contains("PANVK_DEBUG=cached_before_coherent,hsr_prepass")
+                || !Arrays.asList(Gpu.PanvkMode.FAST_HSR.env).contains("IDROID_PANVK_ASYNC_FENCE=1"))
             throw new AssertionError("PanVK HSR mode env");
-        if (!Arrays.asList(Gpu.PanvkMode.SAFE.env).contains("IDROID_PANVK_OVERLAY=0"))
+        if (!Arrays.asList(Gpu.PanvkMode.SAFE.env).contains("IDROID_PANVK_OVERLAY=0")
+                || !Arrays.asList(Gpu.PanvkMode.SAFE.env).contains("IDROID_PANVK_ASYNC_FENCE=0"))
             throw new AssertionError("PanVK safe mode env");
         // At 8 GB there is no memory warning. The CPU result alone keeps the notice.
         if (!Gpu.Probe.SERVICES.cpuRendering() || !Gpu.Probe.NO_HOST.cpuRendering()

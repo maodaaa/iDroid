@@ -123,11 +123,14 @@ final class Gpu {
     }
 
     enum PanvkMode {
-        FAST(R.string.settings_panvk_fast, "PANVK_DEBUG=cached_before_coherent", "IDROID_PANVK_OVERLAY=1"),
+        FAST(R.string.settings_panvk_fast, "PANVK_DEBUG=cached_before_coherent",
+                "IDROID_PANVK_OVERLAY=1", "IDROID_PANVK_ASYNC_FENCE=1"),
         FAST_HSR(R.string.settings_panvk_fast_hsr, "PANVK_DEBUG=cached_before_coherent,hsr_prepass",
-                "IDROID_PANVK_OVERLAY=1"),
-        CACHED(R.string.settings_panvk_cached, "PANVK_DEBUG=cached_before_coherent", "IDROID_PANVK_OVERLAY=0"),
-        SAFE(R.string.settings_panvk_safe, "PANVK_DEBUG=", "IDROID_PANVK_OVERLAY=0");
+                "IDROID_PANVK_OVERLAY=1", "IDROID_PANVK_ASYNC_FENCE=1"),
+        CACHED(R.string.settings_panvk_cached, "PANVK_DEBUG=cached_before_coherent",
+                "IDROID_PANVK_OVERLAY=0", "IDROID_PANVK_ASYNC_FENCE=0"),
+        SAFE(R.string.settings_panvk_safe, "PANVK_DEBUG=",
+                "IDROID_PANVK_OVERLAY=0", "IDROID_PANVK_ASYNC_FENCE=0");
 
         private static final String PREF = "panvk_mode";
         final int label;

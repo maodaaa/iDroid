@@ -42,7 +42,7 @@ enum Op : uint32_t {
   // The port's Import, a call of the client's: in as Export's (the kext's selector 11);
   // out[0] the device's status, out[1] the event's value.
   kEventImport = 7,
-  // No process holds the port in[0] names. Of no client.
+  // No process holds the port(s) in[0..scalars_in-1] name (up to kScalars per packet). Of no client.
   kEventUnname = 8,
 
   // The display's part in a swap, which a phone's framebuffer driver does with the events its
@@ -106,6 +106,20 @@ SwapResult run_swap(Wait wait, Present present, Signal signal) {
   if (!present(&copied)) return SwapResult::Panel;
   if (!copied) return SwapResult::Held;
   return signal() ? SwapResult::Released : SwapResult::Copied;
+}
+
+// Splits a list of dead event port names into kEventUnname batches of up to kScalars entries,
+// cutting SOCK_SEQPACKET IPC round-trips by up to 16x while remaining wire-compatible with
+// single-port kEventUnname requests (scalars_in == 1).
+template <class SendBatch>
+inline bool send_unname_batches(const uint64_t* names, size_t count, SendBatch&& send_batch) {
+  size_t off = 0;
+  while (off < count) {
+    const size_t n = (count - off) < kScalars ? (count - off) : kScalars;
+    if (!send_batch(names + off, static_cast<uint32_t>(n))) return false;
+    off += n;
+  }
+  return true;
 }
 
 struct Request {

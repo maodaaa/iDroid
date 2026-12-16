@@ -561,9 +561,11 @@ class Host {
           events_[rp.out[0]] = EventPort{};
           break;
         }
-        case gpulink::kEventUnname:
-          event_unname(rq.in[0]);
+        case gpulink::kEventUnname: {
+          const uint32_t n = rq.scalars_in ? std::min(rq.scalars_in, gpulink::kScalars) : 1u;
+          event_unname_batch(rq.in, n);
           break;
+        }
         case gpulink::kEventWait:
           rp.scalars_out = 1;
           rp.result = display_wait(fd, peer.get(), rq.in[0], rq.in[1], rq.in[2], &rp.out[0]);
@@ -2272,25 +2274,37 @@ class Host {
     return kIOReturnSuccess;
   }
 
-  // No process holds the port: its name goes, and the display's event of it.
-  void event_unname(uint64_t name) {
+  // No process holds these ports: their names go, and the display's events of them, under a
+  // single lock acquisition for the batch (up to gpulink::kScalars ports per kEventUnname).
+  void event_unname_batch(const uint64_t* names, uint32_t count) {
+    if (!count) return;
     std::lock_guard<std::mutex> display(display_lock_);
-    EventPort e;
+    struct Gone {
+      uint64_t name;
+      EventPort port;
+    };
+    Gone gone[gpulink::kScalars];
+    uint32_t gone_count = 0;
     {
       std::lock_guard<std::mutex> hold(lock_);
-      auto it = events_.find(name);
-      if (it == events_.end()) return;
-      e = it->second;
-      events_.erase(it);
-      events_changed_.notify_all();
+      for (uint32_t i = 0; i < count && i < gpulink::kScalars; ++i) {
+        auto it = events_.find(names[i]);
+        if (it == events_.end()) continue;
+        gone[gone_count++] = {names[i], it->second};
+        events_.erase(it);
+      }
+      if (gone_count) events_changed_.notify_all();
     }
-    if (e.display_obj) {
-      RgfxObjectDestroy destroy = {};
-      destroy.header.type = RGFX_CMD_OBJECT_DESTROY;
-      destroy.obj_id = e.display_obj;
-      post(bytes_of(destroy));
+    for (uint32_t i = 0; i < gone_count; ++i) {
+      if (gone[i].port.display_obj) {
+        RgfxObjectDestroy destroy = {};
+        destroy.header.type = RGFX_CMD_OBJECT_DESTROY;
+        destroy.obj_id = gone[i].port.display_obj;
+        post(bytes_of(destroy));
+      }
+      if (gone[i].port.exported || gone[i].port.exporting)
+        post(bytes_of(rgfxSharedEventUnnameMessage(gone[i].name)));
     }
-    if (e.exported || e.exporting) post(bytes_of(rgfxSharedEventUnnameMessage(name)));
   }
 
   // ---- surfaces in place --------------------------------------------------------------------

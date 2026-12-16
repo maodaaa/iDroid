@@ -33,6 +33,7 @@
 #include <unistd.h>
 
 #include "../../kernel/display_link.h"
+#include "release_pool.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "iDroid", __VA_ARGS__)
 
@@ -261,37 +262,23 @@ static void free_release(struct FrameRelease* frame) {
   free(frame);
 }
 
-static void* release_after_fence(void* context) {
-  struct FrameRelease* frame = context;
-  int fd = -1;
-  pthread_mutex_lock(&g_client_lock);
-  if (frame->generation == g_generation && g_client >= 0) {
-    fd = fcntl(g_client, F_DUPFD_CLOEXEC, 0);
-    if (fd < 0) shutdown(g_client, SHUT_RDWR);
-  }
-  pthread_mutex_unlock(&g_client_lock);
-  if (fd >= 0) {
-    const short closed = POLLRDHUP | POLLHUP | POLLERR | POLLNVAL;
-    struct pollfd p[] = {{fd, POLLRDHUP, 0}, {frame->fence, POLLIN, 0}};
-    if (frame->fence < 0) p[0].events |= POLLOUT;
-    for (;;) {
-      int ready;
-      do ready = poll(p, 2, -1);
-      while (ready < 0 && errno == EINTR);
-      if (p[0].revents & closed) break;
-      if (ready < 0 || (p[1].revents & (POLLERR | POLLHUP | POLLNVAL))) {
-        abort_release(frame);
-        break;
-      }
-      if (!(p[1].revents & POLLIN) && !(p[0].revents & POLLOUT)) continue;
-      if (acknowledge(frame, -1) != EAGAIN) break;
-      p[1].fd = -1;
-      p[0].events |= POLLOUT;
-    }
-    close(fd);
-  }
-  free_release(frame);
-  return NULL;
+static struct ReleasePool g_release_pool;
+static pthread_once_t g_release_pool_once = PTHREAD_ONCE_INIT;
+
+static int pool_ack_cb(void* ctx, uint32_t generation, uint32_t seq, int fence) {
+  (void)ctx;
+  const struct FrameRelease frame = {.generation = generation, .seq = seq, .forward_fence = 0, .fence = fence};
+  return acknowledge(&frame, fence);
+}
+
+static void pool_abort_cb(void* ctx, uint32_t generation, uint32_t seq) {
+  (void)ctx;
+  const struct FrameRelease frame = {.generation = generation, .seq = seq, .forward_fence = 0, .fence = -1};
+  abort_release(&frame);
+}
+
+static void init_release_pool(void) {
+  release_pool_init(&g_release_pool, pool_ack_cb, pool_abort_cb, NULL);
 }
 
 // A successful or terminal ACK has nothing left for a worker to do.
@@ -304,14 +291,27 @@ static int release_now(const struct FrameRelease* frame) {
 
 // Takes ownership of both the heap context and the frame's release fence.
 static void defer_release(struct FrameRelease* frame) {
-  // At most the image reader's in-flight frames can be waiting on this path.
-  pthread_t worker;
-  if (pthread_create(&worker, NULL, release_after_fence, frame) == 0) {
-    pthread_detach(worker);
+  pthread_once(&g_release_pool_once, init_release_pool);
+  int fd = -1;
+  pthread_mutex_lock(&g_client_lock);
+  if (frame->generation == g_generation && g_client >= 0) {
+    fd = fcntl(g_client, F_DUPFD_CLOEXEC, 0);
+    if (fd < 0) shutdown(g_client, SHUT_RDWR);
+  }
+  pthread_mutex_unlock(&g_client_lock);
+  const int fence = frame->fence;
+  const uint32_t gen = frame->generation;
+  const uint32_t seq = frame->seq;
+  frame->fence = -1;
+  free(frame);
+  if (fd < 0) {
+    if (fence >= 0) close(fence);
     return;
   }
-  abort_release(frame);
-  free_release(frame);
+  if (release_pool_enqueue(&g_release_pool, gen, seq, fd, fence) != 0) {
+    const struct FrameRelease req = {.generation = gen, .seq = seq, .forward_fence = 0, .fence = -1};
+    abort_release(&req);
+  }
 }
 
 static void on_buffer_release(void* context, int fence) {
