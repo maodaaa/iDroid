@@ -34,6 +34,11 @@ on:
   pull_request:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/workflows/cache-prune.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   workflow_dispatch:
+    inputs:
+      ios_url:
+        description: 'Optional URL to a prebuilt ios.tar (skips the xcode-27 runner)'
+        required: false
+        default: ''
 
 # A pull request's newer push ends its older run. A run on main or a tag goes to its end: it is
 # the one whose kept builds (the caches below) every pull request reads, and ended early it keeps
@@ -60,7 +65,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       key: ${{ steps.key.outputs.key }}
-      hit: ${{ steps.kept.outputs.cache-hit }}
+      hit: ${{ steps.kept.outputs.cache-hit == 'true' || steps.prebuilt.outputs.url != '' }}
+      url: ${{ steps.prebuilt.outputs.url }}
     steps:
       - uses: actions/checkout@v7
       # git's own list of those files (path, mode, content), so that a renamed source is another
@@ -82,6 +88,20 @@ jobs:
           path: build/ios
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
+      - id: prebuilt
+        if: steps.kept.outputs.cache-hit != 'true'
+        env:
+          INPUT_URL: ${{ github.event.inputs.ios_url }}
+          KEY: ${{ steps.key.outputs.key }}
+          REPO: ${{ github.repository }}
+        run: |
+          URL="${INPUT_URL:-https://github.com/$REPO/releases/download/ios-cache/$KEY.tar}"
+          if curl -fsIL --retry 2 "$URL" >/dev/null 2>&1; then
+            echo "url=$URL" >> "$GITHUB_OUTPUT"
+            echo "ios-kept: using prebuilt ios.tar from $URL"
+          else
+            echo "url=" >> "$GITHUB_OUTPUT"
+          fi
 
   ios:
     needs: ios-kept
@@ -286,10 +306,18 @@ jobs:
           path: build/ios
           key: ${{ needs.ios-kept.outputs.key }}
       - uses: actions/download-artifact@v8
-        if: steps.kept.outputs.cache-hit != 'true'
+        if: steps.kept.outputs.cache-hit != 'true' && needs.ios-kept.outputs.url == ''
         with:
           name: ios
           path: build/ios
+      - name: Download prebuilt iOS parts
+        if: steps.kept.outputs.cache-hit != 'true' && needs.ios-kept.outputs.url != ''
+        env:
+          IOS_URL: ${{ needs.ios-kept.outputs.url }}
+        run: |
+          mkdir -p build/ios
+          curl -fsSL --retry 3 -o build/ios/ios.tar "$IOS_URL"
+          ls -l build/ios/ios.tar
       - uses: actions/cache/save@v6
         if: steps.kept.outputs.cache-hit != 'true'
         with:
